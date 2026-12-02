@@ -19,13 +19,13 @@
 
 
 //Sonasensor
-#define PIN_TRIG
-#define PIN_ECHO
+#define PIN_TRIG 4
+#define PIN_ECHO 0
 
 //Wifi config
 /* Wi-Fi Access Point */
 #define WIFI_AP_SSID            "ROBOT_ESP32"
-#define WIFI_AP_PASSWORD        "SET_A_SECURE_PASSWORD"
+#define WIFI_AP_PASSWORD        "robot123"
 #define WIFI_AP_CHANNEL         1
 #define WIFI_AP_MAX_CONNECTIONS 1
 
