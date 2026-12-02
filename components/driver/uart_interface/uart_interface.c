@@ -1,0 +1,76 @@
+#include "uart_interface.h"
+#include "board.h"
+#include "driver/uart.h"
+#include "freertos/FreeRTOS.h"
+
+esp_err_t UART_Init(void){
+    uart_config_t uart_config = {
+        .baud_rate = UART_BAUDRATE,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT
+    };
+    esp_err_t err = uart_param_config(
+        UART_PORT,
+        &uart_config
+    );
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = uart_set_pin(
+        UART_PORT,
+        PIN_UART_TX,
+        PIN_UART_RX,
+        UART_PIN_NO_CHANGE,
+        UART_PIN_NO_CHANGE
+    );
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    return uart_driver_install(
+        UART_PORT,              //uart num
+        UART_RX_BUFFER_SIZE,    
+        UART_TX_BUFFER_SIZE,
+        0,                      //queue size
+        NULL,                   //uart queue
+        0                       //int_alloc_flags
+    );
+}
+//Update the TX date and ready to transmit
+int UART_Transmit(const uint8_t* data, size_t length){
+    if (data == NULL || length == 0U) {
+        return -1;
+    }
+
+    return uart_write_bytes(
+        UART_PORT,
+        data,
+        length
+    );
+}
+
+//Wait to get data and write data to buffer
+int UART_Receive(uint8_t* data, size_t length, uint32_t timeout_ms){
+    TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    return uart_read_bytes(
+        UART_PORT,
+        data,
+        length,
+        timeout_ticks
+    );
+}
+//Check num of available space in RX buffer
+esp_err_t UART_GetAvailableData(size_t *available_bytes){
+    if (available_bytes == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    return uart_get_buffered_data_len(
+        UART_PORT,
+        available_bytes
+    );
+}

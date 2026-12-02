@@ -1,0 +1,21 @@
+idf_component_register(
+    SRCS
+        "scheduler/scheduler.c"
+        "line_tracking/line_tracking.c"
+        "sampling_manager/sampling_manager.c"
+        "controller/controller.c"
+        "output/output.c"
+        "robot_manager/robot.c"
+    INCLUDE_DIRS
+        "."
+        "scheduler"
+        "line_tracking"
+        "sampling_manager"
+        "controller"
+        "output"
+        "robot_manager"
+
+    REQUIRES
+        freertos
+        driver
+)

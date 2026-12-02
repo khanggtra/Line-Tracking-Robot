@@ -1,0 +1,68 @@
+#include "app_task.h"
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "robot.h"
+#include "samping_manager.h"
+
+#define APP_TELEMETRY_TASK_STACK_SIZE 3072
+#define APP_TELEMETRY_TASK_PRIORITY   4
+#define APP_TELEMETRY_PERIOD_MS       100
+
+static const char *TAG = "APP_TASK";
+
+static void telemetry_task(void *pvParameters)
+{
+    (void)pvParameters;
+
+    TickType_t last_wake_time = xTaskGetTickCount();
+    while (1)
+    {
+        esp_err_t err = Sampling_sendStatus();
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Telemetry update failed: %s", esp_err_to_name(err));
+        }
+
+        vTaskDelayUntil(
+            &last_wake_time,
+            pdMS_TO_TICKS(APP_TELEMETRY_PERIOD_MS)
+        );
+    }
+}
+
+esp_err_t app_task_init(void)
+{
+    esp_err_t err = WIFI_Init();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Wi-Fi initialization failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    Robot_Init();
+
+    err = Robot_Start();
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Robot task creation failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    BaseType_t result = xTaskCreate(
+        telemetry_task,
+        "telemetry_task",
+        APP_TELEMETRY_TASK_STACK_SIZE,
+        NULL,
+        APP_TELEMETRY_TASK_PRIORITY,
+        NULL
+    );
+    if (result != pdPASS)
+    {
+        ESP_LOGE(TAG, "Telemetry task creation failed");
+        return ESP_ERR_NO_MEM;
+    }
+
+    return ESP_OK;
+}

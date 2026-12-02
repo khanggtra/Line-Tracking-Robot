@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+    "main.c"
+    "app_task.c"
+    INCLUDE_DIRS
+    "."
+    REQUIRES
+        application
+        driver
+        app_update
+)

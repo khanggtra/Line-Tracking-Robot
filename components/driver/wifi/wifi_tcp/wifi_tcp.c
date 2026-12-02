@@ -1,0 +1,518 @@
+#include "wifi_tcp.h"
+#include "board.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <math.h>
+#include <ctype.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "lwip/sockets.h"
+#include "lwip/inet.h"
+
+#define TCP_TASK_STACK_SIZE       4096
+#define TCP_TASK_PRIORITY         5
+#define TCP_RX_BUFFER_SIZE        256
+#define TCP_TX_BUFFER_SIZE        512
+#define TCP_PORT                  WIFI_TCP_PORT
+#define TCP_TELEMETRY_PERIOD_MS   WIFI_TELEMETRY_PERIOD_MS
+
+static const char *TAG = "WIFI_TCP";
+
+static portMUX_TYPE tcp_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static WIFI_Telemetry_t telemetry_data = {
+    .velocity_mps = 0.0f,
+    .payload_mass_kg = 0.0f,
+    .line_error_mm = 0.0f,
+    .line_detected = false,
+    .state = WIFI_ROBOT_STATE_IDLE
+};
+
+static bool start_requested = false;
+static bool manual_command_pending = false;
+static WIFI_ManualCommand_t manual_command = {0};
+static bool client_connected = false;
+
+static void tcp_client_task(void *arg);
+static void tcp_server_task(void *arg);
+
+static const char *tcp_find_json_value(const char *json, const char *key)
+{
+    char key_token[32];
+    int length = snprintf(key_token, sizeof(key_token), "\"%s\"", key);
+    if (length < 0 || (size_t)length >= sizeof(key_token))
+    {
+        return NULL;
+    }
+
+    const char *position = strstr(json, key_token);
+    if (position == NULL)
+    {
+        return NULL;
+    }
+
+    position += length;
+    while (isspace((unsigned char)*position))
+    {
+        position++;
+    }
+
+    if (*position != ':')
+    {
+        return NULL;
+    }
+
+    position++;
+    while (isspace((unsigned char)*position))
+    {
+        position++;
+    }
+
+    return position;
+}
+
+static bool tcp_get_json_string(
+    const char *json,
+    const char *key,
+    char *value,
+    size_t value_size)
+{
+    const char *position = tcp_find_json_value(json, key);
+    if (position == NULL || *position != '"' || value_size == 0)
+    {
+        return false;
+    }
+
+    position++;
+    const char *end = strchr(position, '"');
+    if (end == NULL)
+    {
+        return false;
+    }
+
+    size_t length = (size_t)(end - position);
+    if (length >= value_size)
+    {
+        return false;
+    }
+
+    memcpy(value, position, length);
+    value[length] = '\0';
+    return true;
+}
+
+static bool tcp_get_json_number(
+    const char *json,
+    const char *key,
+    double *value)
+{
+    const char *position = tcp_find_json_value(json, key);
+    if (position == NULL)
+    {
+        return false;
+    }
+
+    char *end;
+    double parsed_value = strtod(position, &end);
+    if (end == position || !isfinite(parsed_value))
+    {
+        return false;
+    }
+
+    while (isspace((unsigned char)*end))
+    {
+        end++;
+    }
+
+    if (*end != ',' && *end != '}')
+    {
+        return false;
+    }
+
+    *value = parsed_value;
+    return true;
+}
+
+static void tcp_process_command(const char *command)
+{
+    char command_name[16];
+    if (!tcp_get_json_string(command, "cmd", command_name,
+                             sizeof(command_name)))
+    {
+        ESP_LOGW(TAG, "Invalid command");
+        return;
+    }
+
+    if (strcmp(command_name, "START") == 0)
+    {
+        portENTER_CRITICAL(&tcp_mux);
+        start_requested = true;
+        portEXIT_CRITICAL(&tcp_mux);
+
+        ESP_LOGI(TAG, "START command received");
+    }
+    else if (strcmp(command_name, "MANUAL") == 0)
+    {
+        double velocity;
+        double angle;
+
+        if (!tcp_get_json_number(command, "velocity_mps", &velocity) ||
+            !tcp_get_json_number(command, "angle_deg", &angle) ||
+            velocity < 0.0 ||
+            velocity > 1.2 ||
+            angle < -90.0 ||
+            angle > 90.0)
+        {
+            ESP_LOGW(TAG, "Invalid MANUAL command values");
+        }
+        else
+        {
+            WIFI_ManualCommand_t new_command = {
+                .velocity_mps = (float)velocity,
+                .angle_ddegrees = (int16_t)(
+                    angle * 10.0 + (angle >= 0.0 ? 0.5 : -0.5))
+            };
+
+            portENTER_CRITICAL(&tcp_mux);
+            manual_command = new_command;
+            manual_command_pending = true;
+            portEXIT_CRITICAL(&tcp_mux);
+
+            ESP_LOGI(TAG, "MANUAL command received");
+        }
+    }
+    else
+    {
+        ESP_LOGW(TAG, "Unknown command");
+    }
+}
+
+static const char *tcp_get_state_string(WIFI_RobotState_t state)
+{
+    switch (state)
+    {
+        case WIFI_ROBOT_STATE_IDLE:
+            return "IDLE";
+
+        case WIFI_ROBOT_STATE_RUNNING:
+            return "RUNNING";
+
+        case WIFI_ROBOT_STATE_MANUAL:
+            return "MANUAL";
+
+        case WIFI_ROBOT_STATE_MEASURING:
+            return "MEASURING";
+
+        case WIFI_ROBOT_STATE_DONE:
+            return "DONE";
+
+        case WIFI_ROBOT_STATE_PAUSED:
+            return "PAUSED";
+
+        case WIFI_ROBOT_STATE_ERROR:
+            return "ERROR";
+
+        default:
+            return "UNKNOWN";
+    }
+}
+
+static esp_err_t tcp_send_telemetry(int client_socket)
+{
+    WIFI_Telemetry_t data;
+
+    portENTER_CRITICAL(&tcp_mux);
+    data = telemetry_data;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    char tx_buffer[TCP_TX_BUFFER_SIZE];
+
+    int length = snprintf(
+        tx_buffer,
+        sizeof(tx_buffer),
+        "{\"type\":\"telemetry\","
+        "\"velocity_mps\":%.3f,"
+        "\"payload_mass_kg\":%.3f,"
+        "\"line_error_mm\":%.3f,"
+        "\"line_detected\":%s,"
+        "\"state\":\"%s\"}\n",
+        (double)data.velocity_mps,
+        (double)data.payload_mass_kg,
+        (double)data.line_error_mm,
+        data.line_detected ? "true" : "false",
+        tcp_get_state_string(data.state)
+    );
+
+    if (length < 0 || length >= sizeof(tx_buffer))
+    {
+        return ESP_FAIL;
+    }
+
+    int sent = send(client_socket, tx_buffer, length, 0);
+
+    if (sent != length)
+    {
+        ESP_LOGW(TAG, "TCP telemetry send failed");
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+static void tcp_client_task(void *arg)
+{
+    int client_socket = (int)(intptr_t)arg;
+
+    char rx_buffer[TCP_RX_BUFFER_SIZE];
+    char command_buffer[TCP_RX_BUFFER_SIZE];
+
+    size_t command_length = 0;
+
+    struct timeval timeout = {
+        .tv_sec = 0,
+        .tv_usec = 20000
+    };
+
+    setsockopt(
+        client_socket,
+        SOL_SOCKET,
+        SO_RCVTIMEO,
+        &timeout,
+        sizeof(timeout)
+    );
+
+    portENTER_CRITICAL(&tcp_mux);
+    client_connected = true;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    ESP_LOGI(TAG, "TCP client connected");
+
+    TickType_t last_telemetry_time = xTaskGetTickCount();
+
+    while (1)
+    {
+        int received = recv(
+            client_socket,
+            rx_buffer,
+            sizeof(rx_buffer),
+            0
+        );
+
+        if (received > 0)
+        {
+            for (int i = 0; i < received; i++)
+            {
+                char c = rx_buffer[i];
+
+                if (c == '\n')
+                {
+                    command_buffer[command_length] = '\0';
+
+                    if (command_length > 0 &&
+                        command_buffer[command_length - 1] == '\r')
+                    {
+                        command_buffer[command_length - 1] = '\0';
+                    }
+
+                    tcp_process_command(command_buffer);
+                    command_length = 0;
+                }
+                else if (command_length < sizeof(command_buffer) - 1)
+                {
+                    command_buffer[command_length++] = c;
+                }
+                else
+                {
+                    ESP_LOGW(TAG, "Command too long");
+                    command_length = 0;
+                }
+            }
+        }
+        else if (received == 0)
+        {
+            ESP_LOGI(TAG, "TCP client disconnected");
+            break;
+        }
+
+        TickType_t current_time = xTaskGetTickCount();
+
+        if ((current_time - last_telemetry_time) >=
+            pdMS_TO_TICKS(TCP_TELEMETRY_PERIOD_MS))
+        {
+            if (tcp_send_telemetry(client_socket) != ESP_OK)
+            {
+                break;
+            }
+
+            last_telemetry_time = current_time;
+        }
+    }
+
+    shutdown(client_socket, SHUT_RDWR);
+    close(client_socket);
+
+    portENTER_CRITICAL(&tcp_mux);
+    client_connected = false;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    vTaskDelete(NULL);
+}
+
+static void tcp_server_task(void *arg)
+{
+    struct sockaddr_in server_address = {0};
+
+    int server_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+
+    if (server_socket < 0)
+    {
+        ESP_LOGE(TAG, "Failed to create TCP socket");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    int reuse = 1;
+
+    setsockopt(
+        server_socket,
+        SOL_SOCKET,
+        SO_REUSEADDR,
+        &reuse,
+        sizeof(reuse)
+    );
+
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(TCP_PORT);
+    server_address.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    if (bind(
+            server_socket,
+            (struct sockaddr *)&server_address,
+            sizeof(server_address)
+        ) != 0)
+    {
+        ESP_LOGE(TAG, "TCP bind failed");
+        close(server_socket);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (listen(server_socket, 1) != 0)
+    {
+        ESP_LOGE(TAG, "TCP listen failed");
+        close(server_socket);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGI(TAG, "TCP server listening on port %d", TCP_PORT);
+
+    while (1)
+    {
+        struct sockaddr_in client_address;
+        socklen_t address_length = sizeof(client_address);
+
+        int client_socket = accept(
+            server_socket,
+            (struct sockaddr *)&client_address,
+            &address_length
+        );
+
+        if (client_socket < 0)
+        {
+            ESP_LOGW(TAG, "TCP accept failed");
+            continue;
+        }
+
+        tcp_client_task((void *)(intptr_t)client_socket);
+    }
+}
+
+esp_err_t WIFI_TCP_Start(void)
+{
+    BaseType_t result = xTaskCreate(
+        tcp_server_task,
+        "wifi_tcp_server",
+        TCP_TASK_STACK_SIZE,
+        NULL,
+        TCP_TASK_PRIORITY,
+        NULL
+    );
+
+    if (result != pdPASS)
+    {
+        ESP_LOGE(TAG, "Failed to create TCP server task");
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+esp_err_t WIFI_TCP_UpdateTelemetry(const WIFI_Telemetry_t *data)
+{
+    if (data == NULL)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    portENTER_CRITICAL(&tcp_mux);
+    telemetry_data = *data;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    return ESP_OK;
+}
+
+bool WIFI_TCP_IsStartRequested(void)
+{
+    bool requested;
+
+    portENTER_CRITICAL(&tcp_mux);
+    requested = start_requested;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    return requested;
+}
+
+void WIFI_TCP_ClearStartRequest(void)
+{
+    portENTER_CRITICAL(&tcp_mux);
+    start_requested = false;
+    portEXIT_CRITICAL(&tcp_mux);
+}
+
+bool WIFI_TCP_GetManualCommand(WIFI_ManualCommand_t *command)
+{
+    if (command == NULL)
+    {
+        return false;
+    }
+
+    bool pending;
+    portENTER_CRITICAL(&tcp_mux);
+    pending = manual_command_pending;
+    if (pending)
+    {
+        *command = manual_command;
+        manual_command_pending = false;
+    }
+    portEXIT_CRITICAL(&tcp_mux);
+
+    return pending;
+}
+
+bool WIFI_TCP_IsClientConnected(void)
+{
+    bool connected;
+
+    portENTER_CRITICAL(&tcp_mux);
+    connected = client_connected;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    return connected;
+}

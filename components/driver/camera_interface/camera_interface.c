@@ -1,0 +1,543 @@
+
+#include "camera_interface.h"
+#include "uart_interface.h"
+
+#include "esp_timer.h"
+#include "esp_err.h"
+#include "esp_log.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+//Config
+
+#define CAMERA_MAX_PAYLOAD_SIZE       255U
+#define CAMERA_UART_TIMEOUT_MS        100U
+
+#define PIXY_REQUEST_SYNC_1            0xAE
+#define PIXY_REQUEST_SYNC_2            0xC1
+
+#define PIXY_RESPONSE_SYNC_1           0xAF
+#define PIXY_RESPONSE_SYNC_2           0xC1
+
+#define PIXY_TYPE_GET_MAIN_FEATURES    0x30
+#define PIXY_TYPE_LINE_RESPONSE        0x31
+
+#define PIXY_FEATURE_VECTOR            0x01
+#define PIXY_FEATURE_INTERSECTION      0x02
+#define PIXY_FEATURE_BARCODE           0x04
+
+#define PIXY_FEATURE_SECTION_VECTOR       0x01
+#define PIXY_FEATURE_SECTION_INTERSECTION 0x02
+#define PIXY_FEATURE_SECTION_BARCODE      0x04
+
+#define PIXY_VECTOR_SIZE               6U
+#define PIXY_BARCODE_SIZE              4U
+
+#define PIXY_TYPE_SET_NEXT_TURN  0x3A
+
+static const char *TAG = "CAMERA";
+
+typedef struct {
+    uint8_t type;
+    uint8_t length;
+    uint16_t checksum;
+    uint8_t payload[CAMERA_MAX_PAYLOAD_SIZE];
+} CameraPacket_t; //packet from Pixy2
+
+static CamFeature_t camera_features;
+static bool camera_uart_ready;
+//Send request message via UART
+static esp_err_t sendRequest(void);
+//Re-read the message frome ring buffer until get enough data (length)
+static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us);
+//Get packet from UART message
+static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms);
+
+static uint16_t calculateChecksum(const uint8_t *data, size_t length);
+
+static esp_err_t parseVectorSection(const uint8_t *data, size_t length, CamFeature_t *output);
+
+static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, CamFeature_t *output);
+
+static esp_err_t parseBarcodeSection(const uint8_t *data, size_t length, CamFeature_t *output);
+
+static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, CamFeature_t *output);
+
+void Camera_Init(void){
+    camera_uart_ready = false;
+    esp_err_t err = UART_Init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "UART initialization failed: %s", esp_err_to_name(err));
+        return;
+    }
+    camera_uart_ready = true;
+
+    memset(&camera_features, 0, sizeof(camera_features)); //Set all of feature value into 0
+
+    err = Camera_setNextTurn(90);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Pixy2 did not acknowledge initial turn angle: %s",
+                 esp_err_to_name(err));
+    }
+}
+
+esp_err_t Camera_getMainFeatures(void){
+    if (!camera_uart_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    CameraPacket_t packet; //Store the packet which received from Pixy2
+    CamFeature_t new_features = {0}; //Store the feature which have been decoded from packet
+
+    esp_err_t result = sendRequest();
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to send feature request: %s",
+                 esp_err_to_name(result));
+        return result;
+    }
+
+    result = readPacket( //Wait and read the message from Pixy2 and translate it to packet
+        &packet,
+        CAMERA_UART_TIMEOUT_MS
+    );
+
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "Pixy2 feature response failed: %s",
+                 esp_err_to_name(result));
+        return result;
+    }
+
+    if (packet.type != PIXY_TYPE_LINE_RESPONSE) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    result = parseFeatures( //Get feature from packet
+        packet.payload,
+        packet.length,
+        &new_features
+    );
+
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    // Update camera data only after the whole packet is valid.
+    camera_features = new_features;
+
+    return ESP_OK;
+}
+
+void Camera_getFeatures(CamFeature_t *output){
+    if (output == NULL) {
+        return;
+    }
+
+    *output = camera_features;
+}
+//Set the next turn to track when enter a intersection 
+esp_err_t Camera_setNextTurn(int16_t angle)
+{
+    if (!camera_uart_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint16_t angle_raw = (uint16_t)angle;
+
+    const uint8_t request_packet[] = {
+        PIXY_REQUEST_SYNC_1,
+        PIXY_REQUEST_SYNC_2,
+        PIXY_TYPE_SET_NEXT_TURN,
+        0x02,                               // Payload length
+        (uint8_t)(angle_raw & 0xFF),        // Lower byte
+        (uint8_t)((angle_raw >> 8) & 0xFF)  // Higher byte
+    };
+
+    if (UART_Transmit(request_packet, sizeof(request_packet)) !=
+        (int)sizeof(request_packet)) {
+        return ESP_FAIL;
+    }
+
+    // Wait for the ACK response.
+    CameraPacket_t response;
+
+    esp_err_t result = readPacket(
+        &response,
+        CAMERA_UART_TIMEOUT_MS
+    );
+
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    // Check ACK packet type and payload length.
+    if ((response.type != 0x01U) || (response.length != 4U)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    return ESP_OK;
+}
+
+//Request transmission
+
+static esp_err_t sendRequest(void){
+    static const uint8_t request_packet[] = {
+        PIXY_REQUEST_SYNC_1,
+        PIXY_REQUEST_SYNC_2,
+        PIXY_TYPE_GET_MAIN_FEATURES,
+        0x02,   //Length of payload
+        0x00,   //Select request type 0x00: request main features
+        PIXY_FEATURE_VECTOR | PIXY_FEATURE_INTERSECTION | PIXY_FEATURE_BARCODE
+    };
+
+    return UART_Transmit(request_packet, sizeof(request_packet)) ==
+        (int)sizeof(request_packet) ? ESP_OK : ESP_FAIL;
+}
+
+//Re-read the message frome ring buffer until get enough data (length)
+static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us){
+    if (buffer == NULL && length > 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    size_t total_received = 0U;
+
+    while (total_received < length) {
+
+        int64_t remaining_us =
+            deadline_us - esp_timer_get_time();
+
+        if (remaining_us <= 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+
+        /*
+         * UART_Receive() accepts timeout in milliseconds.
+         * Round up the remaining time to milliseconds.
+         */
+        uint32_t timeout_ms =
+            (uint32_t)((remaining_us + 999) / 1000);
+
+        int received = UART_Receive(
+            &buffer[total_received],
+            length - total_received,
+            timeout_ms
+        );
+
+        if (received < 0) {
+            return ESP_FAIL;
+        }
+
+        if (received == 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+
+        if ((size_t)received > (length - total_received)) {
+            return ESP_FAIL;
+        }
+
+        total_received += (size_t)received;
+    }
+
+    return ESP_OK;
+}
+
+
+static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms)
+{
+    if (packet == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const int64_t deadline_us =
+        esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
+
+    uint8_t byte;
+    uint8_t previous_byte = 0U;
+
+    // Find response synchronization bytes: AF C1.
+    while (1) {
+        esp_err_t result = readExactUntil(
+            &byte,
+            1U,
+            deadline_us
+        );
+
+        if (result != ESP_OK) {
+            return result;
+        }
+
+        if ((previous_byte == PIXY_RESPONSE_SYNC_1) &&
+            (byte == PIXY_RESPONSE_SYNC_2)) {
+            break;
+        }
+
+        previous_byte = byte;
+    }
+
+    // Read packet header: Type + Length.
+    uint8_t header[2];
+
+    esp_err_t result = readExactUntil(
+        header,
+        sizeof(header),
+        deadline_us
+    );
+
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    packet->type = header[0];
+    packet->length = header[1];
+
+    // Read 16-bit checksum, little-endian.
+    uint8_t checksum_bytes[2];
+
+    result = readExactUntil(
+        checksum_bytes,
+        sizeof(checksum_bytes),
+        deadline_us
+    );
+
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    packet->checksum =
+        (uint16_t)checksum_bytes[0] |
+        ((uint16_t)checksum_bytes[1] << 8);
+
+    // Read complete payload.
+    if (packet->length > 0U) {
+        result = readExactUntil(
+            packet->payload,
+            packet->length,
+            deadline_us
+        );
+
+        if (result != ESP_OK) {
+            return result;
+        }
+    }
+
+    // Verify packet checksum.
+    uint16_t calculated_checksum = calculateChecksum(
+        packet->payload,
+        packet->length
+    );
+
+    if (calculated_checksum != packet->checksum) {
+        return ESP_ERR_INVALID_CRC;
+    }
+
+    return ESP_OK;
+}
+
+
+
+static uint16_t calculateChecksum(const uint8_t *data, size_t length){
+    uint16_t checksum = 0U;
+
+    for (size_t i = 0U; i < length; i++) {
+        checksum += data[i];
+    }
+
+    return checksum;
+}
+//Get vector from packet if data type is Vector
+static esp_err_t parseVectorSection(const uint8_t *data, size_t length, CamFeature_t *output){
+    if (data == NULL || output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if ((length % PIXY_VECTOR_SIZE) != 0U) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    size_t vector_count = length / PIXY_VECTOR_SIZE;
+
+    if (vector_count > CAMERA_MAX_VECTORS) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    for (size_t i = 0U; i < vector_count; i++) {
+
+        const size_t offset = i * PIXY_VECTOR_SIZE;
+
+        Vector_t *vector = &output->vectors[i];
+
+        vector->m_x0    = data[offset + 0U];
+        vector->m_y0    = data[offset + 1U];
+        vector->m_x1    = data[offset + 2U];
+        vector->m_y1    = data[offset + 3U];
+        vector->m_index = data[offset + 4U];
+        vector->m_flags = data[offset + 5U];
+    }
+
+    output->numVectors = (uint8_t)vector_count;
+
+    return ESP_OK;
+}
+//Get intersection from packet if its data type is Intersection
+static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, CamFeature_t *output){
+    if (data == NULL || output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    size_t offset = 0U;
+    size_t intersection_count = 0U;
+
+    while (offset < length) {
+
+        if (intersection_count >= CAMERA_MAX_INTERSECTIONS) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        // Each intersection header contains 4 bytes.
+        if ((length - offset) < 4U) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        Intersection_t *intersection =
+            &output->intersections[intersection_count];
+
+        intersection->m_x = data[offset++];
+        intersection->m_y = data[offset++];
+        intersection->m_n = data[offset++];
+        intersection->m_reserved = data[offset++];
+
+        if (intersection->m_n > CAMERA_MAX_INT_LINES) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        // Each intersection line contains 4 bytes.
+        size_t branch_data_size =
+            (size_t)intersection->m_n * 4U;
+
+        if ((length - offset) < branch_data_size) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        for (size_t i = 0U; i < intersection->m_n; i++) {
+
+            intersection->m_intLines[i].m_index =
+                data[offset];
+
+            intersection->m_intLines[i].m_reserved =
+                data[offset + 1U];
+
+            uint16_t angle_raw =
+                (uint16_t)data[offset + 2U] |
+                ((uint16_t)data[offset + 3U] << 8);
+
+            intersection->m_intLines[i].m_angle =
+                (int16_t)angle_raw;
+
+            offset += 4U;
+        }
+
+        intersection_count++;
+    }
+
+    output->numIntersections =
+        (uint8_t)intersection_count;
+
+    return ESP_OK;
+}
+
+static esp_err_t parseBarcodeSection(const uint8_t *data, size_t length, CamFeature_t *output)
+{
+    if (data == NULL || output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if ((length % PIXY_BARCODE_SIZE) != 0U) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    size_t barcode_count = length / PIXY_BARCODE_SIZE;
+
+    if (barcode_count > CAMERA_MAX_BARCODES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    for (size_t i = 0U; i < barcode_count; i++) {
+        size_t offset = i * PIXY_BARCODE_SIZE;
+        Barcode_t *barcode = &output->barcodes[i];
+
+        barcode->m_x = data[offset + 0U];
+        barcode->m_y = data[offset + 1U];
+        barcode->m_flags = data[offset + 2U];
+        barcode->m_code = data[offset + 3U];
+    }
+
+    output->numBarcodes = (uint8_t)barcode_count;
+    return ESP_OK;
+}
+
+static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, CamFeature_t *output){
+    if ((payload == NULL && payload_length > 0U) ||
+        output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    size_t offset = 0U;
+
+    while (offset < payload_length) {
+
+        // Each Feature Section has Type + Length + Data.
+        if ((payload_length - offset) < 2U) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        uint8_t feature_type = payload[offset++];
+        uint8_t feature_length = payload[offset++];
+
+        if ((payload_length - offset) < feature_length) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        esp_err_t result = ESP_OK;
+
+        switch (feature_type) {
+
+            case PIXY_FEATURE_SECTION_VECTOR:
+                //Read Vector data
+                result = parseVectorSection(
+                    &payload[offset],
+                    feature_length,
+                    output
+                );
+                break;
+
+            case PIXY_FEATURE_SECTION_INTERSECTION:
+                //Read Intersection data
+                result = parseIntersectionSection(
+                    &payload[offset],
+                    feature_length,
+                    output
+                );
+                break;
+            case PIXY_FEATURE_SECTION_BARCODE:
+                result = parseBarcodeSection(
+                    &payload[offset],
+                    feature_length,
+                    output
+                );
+                break;
+            default:
+                //Ignore unsupported feature sections.
+                break;
+        }
+
+        if (result != ESP_OK) {
+            return result;
+        }
+
+        offset += feature_length;
+    }
+
+    return ESP_OK;
+}
