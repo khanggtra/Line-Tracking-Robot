@@ -1,5 +1,5 @@
 #include "controller.h"
-#include "samping_manager.h"
+#include "sampling_manager.h"
 #include "line_tracking.h"
 #include "output.h"
 #include "robot.h"
@@ -19,7 +19,7 @@ void Controller_update(void){
     SamplingManager_t sample;
     Sampling_getSample(&sample);
     
-    if(Line_isStopLine()){
+    if(Line_isEndLine()){
         control_signal.v_c_rpm = 0;
         control_signal.angle_c_ddegrees = 900;
         Robot_SetState(ROBOT_DONE);
@@ -27,7 +27,7 @@ void Controller_update(void){
     else{
         float v_c_mps = desired_velocity_mps * cosf(sample.e3);
         float lateral_error_m = sample.e2 / 1000.0f;
-        float omega_c = sample.omega_d
+        float omega_c = sample.omega
                       + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * lateral_error_m
                       + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
         float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;

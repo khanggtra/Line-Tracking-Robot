@@ -89,7 +89,6 @@ void Line_getError(Error_t *error){
     }
 
     error->delta_x = P0_mm.x_mm + (delta_x/delta_y)*(TRACKING_POINT_Y_MM - P0_mm.y_mm) - TRACKING_POINT_X_MM;
-    float tana = delta_x / delta_y;
     error->delta_angle = atan2f(delta_x, delta_y);
 }
 //Set the next turn to track when enter a intersection 

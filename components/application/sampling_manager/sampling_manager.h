@@ -16,8 +16,8 @@
 typedef struct {
     float e2;
     float e3;
-    float velocity_d;
-    float omega_d;
+    float velocity;
+    float omega;
 
     float current_angle;
 } SamplingManager_t;

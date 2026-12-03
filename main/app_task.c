@@ -5,7 +5,7 @@
 #include "freertos/task.h"
 
 #include "robot.h"
-#include "samping_manager.h"
+#include "sampling_manager.h"
 
 #define APP_TELEMETRY_TASK_STACK_SIZE 3072
 #define APP_TELEMETRY_TASK_PRIORITY   4

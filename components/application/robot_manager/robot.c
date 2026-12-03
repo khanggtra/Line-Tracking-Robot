@@ -3,7 +3,7 @@
 #include "output.h"
 #include "line_tracking.h"
 #include "slaveunit_interface.h"
-#include "samping_manager.h"
+#include "sampling_manager.h"
 #include "wifi_interface.h"
 
 static portMUX_TYPE robotStateMux = portMUX_INITIALIZER_UNLOCKED;

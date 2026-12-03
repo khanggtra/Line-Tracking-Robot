@@ -1,4 +1,4 @@
-#include "samping_manager.h"
+#include "sampling_manager.h"
 #include "line_tracking.h"
 #include "slaveunit_interface.h"
 
@@ -23,24 +23,22 @@ void Sampling_updateSample(void){
     Line_getError(&error);
     if(!Line_isLineDetected()){
         Robot_SetState(ROBOT_ERROR);
-        return;
     }
     Slave_getFeedback(&slave_fb);
-    float velocity_d =
-        slave_fb.Fb_speed_meassured_rpm * WHEEL_DIAMETER / (60 * RATIO);
+    float velocity = slave_fb.Fb_speed_meassured_rpm * WHEEL_DIAMETER / (60 * RATIO);
 
     portENTER_CRITICAL(&sample_mux);
     float current_angle = sample.current_angle;
     portEXIT_CRITICAL(&sample_mux);
 
-    float omega_d =
-        velocity_d * tanf(current_angle * DEG_TO_RAD) / MODEL_L_DISTANCE;
+    float omega =
+        velocity * tanf(current_angle * DEG_TO_RAD) / MODEL_L_DISTANCE;
 
     portENTER_CRITICAL(&sample_mux);
     sample.e2 = error.delta_x;
     sample.e3 = error.delta_angle;
-    sample.velocity_d = velocity_d;
-    sample.omega_d = omega_d;
+    sample.velocity = velocity;
+    sample.omega = omega;
     portEXIT_CRITICAL(&sample_mux);
 }
 

@@ -1,7 +1,7 @@
 
 #include "scheduler.h"
 
-#include "samping_manager.h"
+#include "sampling_manager.h"
 #include "controller.h"
 #include "output.h"
 
