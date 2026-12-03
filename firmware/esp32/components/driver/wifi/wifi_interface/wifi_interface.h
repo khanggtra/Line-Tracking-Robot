@@ -17,6 +17,17 @@ typedef enum
     WIFI_ROBOT_STATE_ERROR
 } WIFI_RobotState_t;
 
+/* Main line vector in Pixy2 image coordinates (pixels). */
+typedef struct
+{
+    bool valid;
+    uint8_t x0;
+    uint8_t y0;
+    uint8_t x1;
+    uint8_t y1;
+    uint8_t index;
+} WIFI_LineVector_t;
+
 /* Robot telemetry data */
 typedef struct
 {
@@ -27,6 +38,8 @@ typedef struct
     bool line_detected;
 
     WIFI_RobotState_t state;
+
+    WIFI_LineVector_t line_vector;
 
 } WIFI_Telemetry_t;
 

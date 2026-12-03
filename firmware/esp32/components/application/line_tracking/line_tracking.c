@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "robot.h"
-
 #define UNDISTORT_ITERATIONS  5U
 #define DENOMINATOR_EPSILON   1e-6f
 

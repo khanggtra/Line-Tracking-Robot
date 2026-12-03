@@ -1,8 +1,5 @@
 #include "controller.h"
 #include "sampling_manager.h"
-#include "line_tracking.h"
-#include "output.h"
-#include "robot.h"
 
 #include <math.h>
 
@@ -12,34 +9,26 @@ static const float desired_velocity_mps = 0.6f;
 static const float desired_omega_radps = 0.0f;
 
 void Controller_Init(void){
-    return;
+    control_signal = (Control_t){0};
 }
 static float omg2deg(float velocity_mmps, float omega);
 
-void Controller_update(void){
+Control_t Controller_update(void){
     SamplingManager_t sample;
     Sampling_getSample(&sample);
-    
-    if(Line_isEndLine()){
-        control_signal.v_c_rpm = 0;
-        control_signal.angle_c_ddegrees = 900;
-        Robot_SetState(ROBOT_DONE);
-    }
-    else{
-        float v_c_mps = desired_velocity_mps * cosf(sample.e3);
-        float omega_c = desired_omega_radps
-                      + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * sample.e2
-                      + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
-        float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;
-        float motor_rpm = v_c_mps * 60.0f * MOTOR2WHEEL_RATIO /
-                          (M_PI * wheel_diameter_m);
 
-        control_signal.v_c_rpm = (uint16_t)(motor_rpm + 0.5f);
-        control_signal.angle_c_ddegrees =
-            (int16_t)omg2deg(v_c_mps * 1000.0f, omega_c);
-    }
-    Output_setSpeed(control_signal.v_c_rpm);
-    Output_setAngle(control_signal.angle_c_ddegrees);
+    float v_c_mps = desired_velocity_mps * cosf(sample.e3);
+    float omega_c = desired_omega_radps
+                  + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * sample.e2
+                  + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
+    float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;
+    float motor_rpm = v_c_mps * 60.0f * MOTOR2WHEEL_RATIO /
+                      (M_PI * wheel_diameter_m);
+
+    control_signal.v_c_rpm = (uint16_t)(motor_rpm + 0.5f);
+    control_signal.angle_c_ddegrees =
+        (int16_t)omg2deg(v_c_mps * 1000.0f, omega_c);
+    return control_signal;
 }
 static float R2steering(float R)
 {

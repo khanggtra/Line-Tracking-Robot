@@ -250,11 +250,19 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "\"payload_mass_kg\":%.3f,"
         "\"line_error_mm\":%.3f,"
         "\"line_detected\":%s,"
+        "\"line_vector\":{\"valid\":%s,"
+        "\"x0\":%u,\"y0\":%u,\"x1\":%u,\"y1\":%u,\"index\":%u},"
         "\"state\":\"%s\"}\n",
         (double)data.velocity_mps,
         (double)data.payload_mass_kg,
         (double)data.line_error_mm,
         data.line_detected ? "true" : "false",
+        data.line_vector.valid ? "true" : "false",
+        (unsigned int)data.line_vector.x0,
+        (unsigned int)data.line_vector.y0,
+        (unsigned int)data.line_vector.x1,
+        (unsigned int)data.line_vector.y1,
+        (unsigned int)data.line_vector.index,
         tcp_get_state_string(data.state)
     );
 

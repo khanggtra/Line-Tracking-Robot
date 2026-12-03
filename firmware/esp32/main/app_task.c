@@ -4,7 +4,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "robot.h"
+#include "scheduler.h"
 #include "sampling_manager.h"
 
 #define APP_TELEMETRY_TASK_STACK_SIZE 3072
@@ -41,12 +41,12 @@ esp_err_t app_task_init(void)
         ESP_LOGE(TAG, "Wi-Fi initialization failed: %s", esp_err_to_name(err));
         return err;
     }
-    Robot_Init();
+    Scheduler_Init();
 
-    err = Robot_Start();
+    err = Scheduler_Start();
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Robot task creation failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Scheduler task creation failed: %s", esp_err_to_name(err));
         return err;
     }
 

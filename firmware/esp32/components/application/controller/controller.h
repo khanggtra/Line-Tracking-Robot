@@ -11,6 +11,7 @@ typedef struct{
 } Control_t;
 
 void Controller_Init(void);
-void Controller_update(void);
+// Calculate references without changing robot state or transmitting output.
+Control_t Controller_update(void);
 
 #endif /*CONTROLLER_H*/

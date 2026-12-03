@@ -3,12 +3,14 @@
 #include "slaveunit_interface.h"
 
 #include "wifi_interface.h"
-#include "robot.h"
+#include "operate.h"
 
 #include <math.h>
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
 #define DEG_TO_RAD (M_PI / 180.0f)
+#define CAMERA_SAMPLE_MAX_AGE_US 500000LL
 
 SamplingManager_t sample;
 static portMUX_TYPE sample_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -18,9 +20,27 @@ void Sampling_Init(void){
 }
 
 void Sampling_updateSample(void){
-    Error_t error;
+    SamplingManager_t previous_sample;
+    Sampling_getSample(&previous_sample);
+    Error_t error = {
+        .delta_x = previous_sample.e2,
+        .delta_angle = previous_sample.e3
+    };
     FeedbackData_t slave_fb;
+    CamFeature_t features;
     Line_getError(&error);
+    Camera_getFeatures(&features);
+    const int64_t camera_sample_time_us = esp_timer_get_time();
+    const bool line_detected = Line_isLineDetected();
+    WIFI_LineVector_t line_vector = {0};
+    if (line_detected && features.numVectors > 0U) {
+        line_vector.valid = true;
+        line_vector.x0 = features.vectors[0].m_x0;
+        line_vector.y0 = features.vectors[0].m_y0;
+        line_vector.x1 = features.vectors[0].m_x1;
+        line_vector.y1 = features.vectors[0].m_y1;
+        line_vector.index = features.vectors[0].m_index;
+    }
     Slave_getFeedback(&slave_fb);
     float velocity = slave_fb.Fb_speed_meassured_rpm * WHEEL_DIAMETER / (60 * RATIO);
 
@@ -28,6 +48,9 @@ void Sampling_updateSample(void){
     sample.e2 = error.delta_x;
     sample.e3 = error.delta_angle;
     sample.velocity = velocity;
+    sample.line_detected = line_detected;
+    sample.line_vector = line_vector;
+    sample.camera_sample_time_us = camera_sample_time_us;
     portEXIT_CRITICAL(&sample_mux);
 }
 
@@ -44,14 +67,22 @@ esp_err_t Sampling_sendStatus(void){
     FeedbackData_t feedback;
     Slave_getFeedback(&feedback);
 
-    WIFI_Telemetry_t telemetry;
+    WIFI_Telemetry_t telemetry = {0};
     telemetry.velocity_mps =
         (float)feedback.Fb_speed_meassured_rpm *
         ((float)M_PI * WHEEL_DIAMETER) /
         (60.0f * RATIO * 1000.0f);
-    telemetry.state = Robot_GetState();
+    telemetry.state = (WIFI_RobotState_t)Operate_GetState();
     telemetry.line_error_mm = current_sample.e2;
-    telemetry.line_detected = Line_isLineDetected();
+    const int64_t camera_sample_age_us =
+        esp_timer_get_time() - current_sample.camera_sample_time_us;
+    const bool camera_sample_fresh =
+        current_sample.camera_sample_time_us > 0 &&
+        camera_sample_age_us >= 0 &&
+        camera_sample_age_us <= CAMERA_SAMPLE_MAX_AGE_US;
+    telemetry.line_detected = camera_sample_fresh && current_sample.line_detected;
+    telemetry.line_vector = current_sample.line_vector;
+    telemetry.line_vector.valid = camera_sample_fresh && telemetry.line_vector.valid;
     telemetry.payload_mass_kg = 0;
     return WIFI_UpdateTelemetry(&telemetry);
 }

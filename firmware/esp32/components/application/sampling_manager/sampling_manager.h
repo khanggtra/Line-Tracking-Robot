@@ -23,6 +23,9 @@ typedef struct {
     float e2;
     float e3;
     float velocity;
+    bool line_detected;
+    WIFI_LineVector_t line_vector;
+    int64_t camera_sample_time_us;
 } SamplingManager_t;
 
 void Sampling_Init(void); // Initialize the sampling manager

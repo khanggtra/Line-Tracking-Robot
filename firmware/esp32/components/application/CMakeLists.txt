@@ -5,7 +5,7 @@ idf_component_register(
         "sampling_manager/sampling_manager.c"
         "controller/controller.c"
         "output/output.c"
-        "robot_manager/robot.c"
+        "operate/operate.c"
     INCLUDE_DIRS
         "."
         "scheduler"
@@ -13,7 +13,7 @@ idf_component_register(
         "sampling_manager"
         "controller"
         "output"
-        "robot_manager"
+        "operate"
 
     REQUIRES
         freertos

@@ -2,8 +2,8 @@
 #include "scheduler.h"
 
 #include "sampling_manager.h"
-#include "controller.h"
 #include "output.h"
+#include "operate.h"
 
 #include <stdint.h>
 
@@ -13,25 +13,27 @@
 #define SCHEDULER_SAMPLING_OFFSET_MS          0
 #define SCHEDULER_SAMPLING_OFFSET_TICK pdMS_TO_TICKS(SCHEDULER_SAMPLING_OFFSET_MS)
 
-#define SCHEDULER_CONTROL_OFFSET_MS       2
-#define SCHEDULER_CONTROL_OFFSET_TICK pdMS_TO_TICKS(SCHEDULER_CONTROL_OFFSET_MS)
+#define SCHEDULER_OPERATE_OFFSET_MS       2
+#define SCHEDULER_OPERATE_OFFSET_TICK pdMS_TO_TICKS(SCHEDULER_OPERATE_OFFSET_MS)
 
 #define SCHEDULER_OUTPUT_OFFSET_MS    4
 #define SCHEDULER_OUTPUT_OFFSET_TICK pdMS_TO_TICKS(SCHEDULER_OUTPUT_OFFSET_MS)
 
 typedef enum {
     SAMPLING = 0,
-    CONTROL,
+    OPERATING,
     OUTPUT,
 
     NUM_OF_TASK
 } SchedulerTask_t;
 
+static TaskHandle_t schedulerTaskHandle = NULL;
+static void Scheduler_Task(void *pvParameters);
 
 void Scheduler_Init(void)
 {
     Sampling_Init();
-    Controller_Init();
+    Operate_Init();
     Output_Init();
 }
 
@@ -40,7 +42,7 @@ void Scheduler_Init(void)
 static void Scheduler_WaitOffset(TickType_t *lastWakeTime, TickType_t period);
 
 
-void Scheduler_runCycle()
+void Scheduler_runCycle(void)
 {
     static TickType_t cycleWakeTime = 0;
     static bool firstCycle = true;
@@ -62,16 +64,16 @@ void Scheduler_runCycle()
     //Get sample
     Sampling_updateSample();
     //Free CPU until next task time
-    Scheduler_WaitOffset(&scheduledWakeTime, SCHEDULER_CONTROL_OFFSET_TICK - previousOffset);
+    Scheduler_WaitOffset(&scheduledWakeTime, SCHEDULER_OPERATE_OFFSET_TICK - previousOffset);
 
-    previousOffset = SCHEDULER_CONTROL_OFFSET_TICK;
-    //Calculate control signal
-    Controller_update();
+    previousOffset = SCHEDULER_OPERATE_OFFSET_TICK;
+    //Select output references for the current state.
+    Operate_Run();
 
     Scheduler_WaitOffset(&scheduledWakeTime, SCHEDULER_OUTPUT_OFFSET_TICK - previousOffset);
 
     previousOffset = SCHEDULER_OUTPUT_OFFSET_TICK;
-    //Export control signal and send robot status
+    //Transmit the selected references to STM32 once per cycle.
     Output_runOutput();
 
 
@@ -80,6 +82,35 @@ void Scheduler_runCycle()
     
     // Update the start time for the next cycle.
     cycleWakeTime = scheduledWakeTime;
+}
+
+static void Scheduler_Task(void *pvParameters)
+{
+    (void)pvParameters;
+
+    while (1)
+    {
+        Scheduler_runCycle();
+    }
+}
+
+esp_err_t Scheduler_Start(void)
+{
+    if (schedulerTaskHandle != NULL)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    BaseType_t result = xTaskCreate(
+        Scheduler_Task,
+        "Scheduler_Task",
+        4096,
+        NULL,
+        10,
+        &schedulerTaskHandle
+    );
+
+    return result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 static void Scheduler_WaitOffset(TickType_t *lastWakeTime, TickType_t period){
