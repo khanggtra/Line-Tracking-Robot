@@ -9,6 +9,7 @@
 Control_t control_signal;
 
 static const float desired_velocity_mps = 0.6f;
+static const float desired_omega_radps = 0.0f;
 
 void Controller_Init(void){
     return;
@@ -26,12 +27,11 @@ void Controller_update(void){
     }
     else{
         float v_c_mps = desired_velocity_mps * cosf(sample.e3);
-        float lateral_error_m = sample.e2 / 1000.0f;
-        float omega_c = sample.omega
-                      + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * lateral_error_m
+        float omega_c = desired_omega_radps
+                      + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * sample.e2
                       + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
         float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;
-        float motor_rpm = v_c_mps * 60.0f * RATIO /
+        float motor_rpm = v_c_mps * 60.0f * MOTOR2WHEEL_RATIO /
                           (M_PI * wheel_diameter_m);
 
         control_signal.v_c_rpm = (uint16_t)(motor_rpm + 0.5f);

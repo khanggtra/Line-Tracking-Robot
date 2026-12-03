@@ -56,6 +56,9 @@ void Robot_Operate(void)
     {
         case ROBOT_RUNNING:
             Scheduler_runCycle();
+            if(!Line_isLineDetected()){
+                Robot_SetState(ROBOT_ERROR);
+            }
             break;
         case ROBOT_MANUAL:
             if (!WIFI_IsClientConnected())
