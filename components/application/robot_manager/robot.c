@@ -41,15 +41,30 @@ static void Idle(void);
 
 void Robot_Operate(void)
 {
-    if (WIFI_IsStartRequested())
+    if (WIFI_IsResetRequested())
     {
+        WIFI_ClearResetRequest();
         WIFI_ClearStartRequest();
-        Robot_SetState(ROBOT_RUNNING);
+        WIFI_ManualCommand_t discardedCommand;
+        WIFI_GetManualCommand(&discardedCommand);
+        manualCommand.velocity_mps = 0.0f;
+        manualCommand.angle_ddegrees = 0;
+        Line_Reset();
+        Output_stopOutput();
+        Robot_SetState(ROBOT_IDLE);
     }
-
-    if (WIFI_GetManualCommand(&manualCommand))
+    else
     {
-        Robot_SetState(ROBOT_MANUAL);
+        if (WIFI_IsStartRequested())
+        {
+            WIFI_ClearStartRequest();
+            Robot_SetState(ROBOT_RUNNING);
+        }
+
+        if (WIFI_GetManualCommand(&manualCommand))
+        {
+            Robot_SetState(ROBOT_MANUAL);
+        }
     }
 
     switch (Robot_GetState())
@@ -87,12 +102,20 @@ void Robot_Operate(void)
         case ROBOT_MEASURING:
         case ROBOT_DONE:
             Output_stopOutput();
+            if(WIFI_IsResetRequested){
+                Robot_SetState(ROBOT_IDLE);
+                WIFI_ClearResetRequest();
+            }
             break;
         case ROBOT_PAUSED:
             Output_stopOutput();
             break;
         case ROBOT_ERROR:
             Output_stopOutput();
+            if(WIFI_IsResetRequested){
+                Robot_SetState(ROBOT_IDLE);
+                WIFI_ClearResetRequest();
+            }
             break;
         default:
             Output_stopOutput();

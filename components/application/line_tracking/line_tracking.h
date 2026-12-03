@@ -12,6 +12,7 @@ typedef struct{
 
 
 void Line_Init(void);
+void Line_Reset(void);
 bool Line_isLineDetected(void); //check if line is detected.
 void Line_getError(Error_t *error);
 void Line_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection 

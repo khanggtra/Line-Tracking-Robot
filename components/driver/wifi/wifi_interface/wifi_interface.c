@@ -68,6 +68,16 @@ void WIFI_ClearStartRequest(void)
     WIFI_TCP_ClearStartRequest();
 }
 
+bool WIFI_IsResetRequested(void)
+{
+    return WIFI_TCP_IsResetRequested();
+}
+
+void WIFI_ClearResetRequest(void)
+{
+    WIFI_TCP_ClearResetRequest();
+}
+
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command)
 {
     return WIFI_TCP_GetManualCommand(command);

@@ -45,6 +45,11 @@ void Line_Init(void){
     tracking_point.y_mm = TRACKING_POINT_Y_MM;
 }
 
+void Line_Reset(void){
+    isEndline = false;
+    is_line_dectected = false;
+}
+
 bool Line_isLineDetected(void)
 {
     return is_line_dectected;

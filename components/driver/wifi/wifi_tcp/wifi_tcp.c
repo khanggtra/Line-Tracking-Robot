@@ -35,6 +35,7 @@ static WIFI_Telemetry_t telemetry_data = {
 };
 
 static bool start_requested = false;
+static bool reset_requested = false;
 static bool manual_command_pending = false;
 static WIFI_ManualCommand_t manual_command = {0};
 static bool client_connected = false;
@@ -156,6 +157,14 @@ static void tcp_process_command(const char *command)
         portEXIT_CRITICAL(&tcp_mux);
 
         ESP_LOGI(TAG, "START command received");
+    }
+    else if (strcmp(command_name, "RESET") == 0)
+    {
+        portENTER_CRITICAL(&tcp_mux);
+        reset_requested = true;
+        portEXIT_CRITICAL(&tcp_mux);
+
+        ESP_LOGI(TAG, "RESET command received");
     }
     else if (strcmp(command_name, "MANUAL") == 0)
     {
@@ -483,6 +492,24 @@ void WIFI_TCP_ClearStartRequest(void)
 {
     portENTER_CRITICAL(&tcp_mux);
     start_requested = false;
+    portEXIT_CRITICAL(&tcp_mux);
+}
+
+bool WIFI_TCP_IsResetRequested(void)
+{
+    bool requested;
+
+    portENTER_CRITICAL(&tcp_mux);
+    requested = reset_requested;
+    portEXIT_CRITICAL(&tcp_mux);
+
+    return requested;
+}
+
+void WIFI_TCP_ClearResetRequest(void)
+{
+    portENTER_CRITICAL(&tcp_mux);
+    reset_requested = false;
     portEXIT_CRITICAL(&tcp_mux);
 }
 

@@ -47,6 +47,10 @@ bool WIFI_IsStartRequested(void);
 
 void WIFI_ClearStartRequest(void);
 
+/* Reset command event interface */
+bool WIFI_IsResetRequested(void);
+void WIFI_ClearResetRequest(void);
+
 /* Manual control command interface */
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command);
 
