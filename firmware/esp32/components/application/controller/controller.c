@@ -30,6 +30,11 @@ Control_t Controller_update(void){
         (int16_t)omg2deg(v_c_mps * 1000.0f, omega_c);
     return control_signal;
 }
+
+void Controller_Reset(void){
+    control_signal.angle_c_ddegrees = 0;
+    control_signal.v_c_rpm = 0;
+}
 static float R2steering(float R)
 {
     if (fabsf(R) > 2000.0f) {

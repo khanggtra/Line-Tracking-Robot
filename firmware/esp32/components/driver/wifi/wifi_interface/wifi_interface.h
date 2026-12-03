@@ -17,14 +17,14 @@ typedef enum
     WIFI_ROBOT_STATE_ERROR
 } WIFI_RobotState_t;
 
-/* Main line vector in Pixy2 image coordinates (pixels). */
+/* Main line vector after the firmware's pixel2mm conversion. */
 typedef struct
 {
     bool valid;
-    uint8_t x0;
-    uint8_t y0;
-    uint8_t x1;
-    uint8_t y1;
+    float x0;
+    float y0;
+    float x1;
+    float y1;
     uint8_t index;
 } WIFI_LineVector_t;
 

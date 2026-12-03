@@ -27,19 +27,19 @@ void Sampling_updateSample(void){
         .delta_angle = previous_sample.e3
     };
     FeedbackData_t slave_fb;
-    CamFeature_t features;
+    LineVectorMM_t vector_mm = {0};
     Line_getError(&error);
-    Camera_getFeatures(&features);
+    const bool vector_valid = Line_getVectorMM(&vector_mm);
     const int64_t camera_sample_time_us = esp_timer_get_time();
     const bool line_detected = Line_isLineDetected();
     WIFI_LineVector_t line_vector = {0};
-    if (line_detected && features.numVectors > 0U) {
+    if (line_detected && vector_valid) {
         line_vector.valid = true;
-        line_vector.x0 = features.vectors[0].m_x0;
-        line_vector.y0 = features.vectors[0].m_y0;
-        line_vector.x1 = features.vectors[0].m_x1;
-        line_vector.y1 = features.vectors[0].m_y1;
-        line_vector.index = features.vectors[0].m_index;
+        line_vector.x0 = vector_mm.x0_mm;
+        line_vector.y0 = vector_mm.y0_mm;
+        line_vector.x1 = vector_mm.x1_mm;
+        line_vector.y1 = vector_mm.y1_mm;
+        line_vector.index = vector_mm.index;
     }
     Slave_getFeedback(&slave_fb);
     float velocity = slave_fb.Fb_speed_meassured_rpm * WHEEL_DIAMETER / (60 * RATIO);

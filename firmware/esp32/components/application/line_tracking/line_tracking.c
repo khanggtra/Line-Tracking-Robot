@@ -24,7 +24,7 @@ static const float CY = 26.0f;
 // Homography matrix
 static const float H[3][3] = {
     {2.5795f, 0.1098f, -107.3806f},
-    {-0.1050f, 2.6157f, -65.0614f},
+    {0.1050f, -2.6157f, 65.0614f},
     {0.0002f, -0.0012f, 1.0f}
 };
 typedef struct {
@@ -37,13 +37,17 @@ Point_t tracking_point;
 
 bool is_line_dectected = 0;
 static int lost_count = 0;
+static LineVectorMM_t line_vector_mm;
+static bool line_vector_valid = false;
 void Line_Init(void){
     Camera_Init();
+    Line_Reset();
     tracking_point.x_mm = TRACKING_POINT_X_MM;
     tracking_point.y_mm = TRACKING_POINT_Y_MM;
 }
 
 void Line_Reset(void){
+    line_vector_valid = false;
     isEndline = false;
     is_line_dectected = false;
     lost_count = 0; //Reset the lost line counter
@@ -58,6 +62,9 @@ static void pixel2mm(Point_t *point_pixel, Point_t *point_mm);
 //Get error
 Error_t error;
 void Line_getError(Error_t *error){
+    // End-of-line status belongs to this sample, including failed reads.
+    isEndline = false;
+    line_vector_valid = false;
     CamFeature_t feature;
     Point_t P0_pixel;
     Point_t P1_pixel;
@@ -87,7 +94,23 @@ void Line_getError(Error_t *error){
     P1_pixel.y_mm = feature.vectors->m_y1;
     pixel2mm(&P1_pixel, &P1_mm);
 
-    if(P1_mm.y_mm > TRACKING_POINT_Y_MM) isEndline = true;
+    if (!isfinite(P0_mm.x_mm) || !isfinite(P0_mm.y_mm) ||
+        !isfinite(P1_mm.x_mm) || !isfinite(P1_mm.y_mm)) {
+        is_line_dectected = false;
+        return;
+    }
+
+    // Publish the same converted endpoints used by the controller's errors.
+    line_vector_mm = (LineVectorMM_t){
+        .x0_mm = P0_mm.x_mm,
+        .y0_mm = P0_mm.y_mm,
+        .x1_mm = P1_mm.x_mm,
+        .y1_mm = P1_mm.y_mm,
+        .index = feature.vectors[0].m_index
+    };
+    line_vector_valid = true;
+
+    isEndline = (P1_mm.y_mm < TRACKING_POINT_Y_MM);
     float delta_x = P1_mm.x_mm - P0_mm.x_mm;
     float delta_y = P1_mm.y_mm - P0_mm.y_mm;
 
@@ -98,6 +121,16 @@ void Line_getError(Error_t *error){
     error->delta_x = P0_mm.x_mm + (delta_x/delta_y)*(TRACKING_POINT_Y_MM - P0_mm.y_mm) - TRACKING_POINT_X_MM;
     error->delta_angle = atan2f(delta_x, delta_y);
 }
+
+bool Line_getVectorMM(LineVectorMM_t *vector){
+    if (vector == NULL || !line_vector_valid) {
+        return false;
+    }
+
+    *vector = line_vector_mm;
+    return true;
+}
+
 //Set the next turn to track when enter a intersection 
 void Line_setNextTurn(int16_t angle){
     Camera_setNextTurn(angle);

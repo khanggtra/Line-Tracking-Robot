@@ -12,11 +12,13 @@
 static portMUX_TYPE robotStateMux = portMUX_INITIALIZER_UNLOCKED;
 static RobotState_t robotState = ROBOT_IDLE;
 static WIFI_ManualCommand_t manualCommand = {0};
+static bool buttonFeedbackSeen;
 
 void Operate_Init(void)
 {
     Operate_SetState(ROBOT_IDLE);
     manualCommand = (WIFI_ManualCommand_t){0};
+    buttonFeedbackSeen = false;
     Controller_Init();
 }
 
@@ -36,21 +38,25 @@ void Operate_SetState(RobotState_t newState)
     taskEXIT_CRITICAL(&robotStateMux);
 }
 
-static void Idle(void);
+static void Idle(bool button_start_requested);
 
 void Operate_Run(void)
 {
-    Output_setStateUpdated(0U);
+    FeedbackData_t feedback;
+    Slave_getFeedback(&feedback);
+    const bool button_pressed = feedback.Fb_button_pressed != 0U;
+    const bool button_start_requested = button_pressed && !buttonFeedbackSeen;
+    buttonFeedbackSeen = button_pressed;
+    // Keep acknowledging until STM32 reports that the button event is cleared.
+    Output_setStateUpdated(button_pressed ? 1U : 0U);
     if (WIFI_IsResetRequested())
     {
         WIFI_ClearResetRequest();
         WIFI_ClearStartRequest();
         WIFI_ManualCommand_t discardedCommand;
         WIFI_GetManualCommand(&discardedCommand);
-        manualCommand.velocity_mps = 0.0f;
-        manualCommand.angle_ddegrees = 0;
+        Controller_Reset();
         Line_Reset();
-        Controller_Init();
         Output_stopOutput();
         Operate_SetState(ROBOT_IDLE);
         return;
@@ -93,8 +99,7 @@ void Operate_Run(void)
         case ROBOT_MANUAL: {
             if (!WIFI_IsClientConnected())
             {
-                manualCommand.velocity_mps = 0.0f;
-                manualCommand.angle_ddegrees = 0;
+                Controller_Reset();
                 Operate_SetState(ROBOT_IDLE);
                 Output_stopOutput();
                 break;
@@ -103,7 +108,7 @@ void Operate_Run(void)
             const float wheel_circumference_m =
                 M_PI * (WHEEL_DIAMETER / 1000.0f);
             uint16_t speed_rpm = (uint16_t)(
-                manualCommand.velocity_mps * 60.0f * RATIO /
+                manualCommand.velocity_mps * 60.0f * MOTOR2WHEEL_RATIO /
                 wheel_circumference_m + 0.5f);
 
             Output_setSpeed(speed_rpm);
@@ -111,7 +116,7 @@ void Operate_Run(void)
             break;
         }
         case ROBOT_IDLE:
-            Idle();
+            Idle(button_start_requested);
             break;
         case ROBOT_MEASURING:
         case ROBOT_DONE:
@@ -129,13 +134,10 @@ void Operate_Run(void)
     }
 }
 
-static void Idle(void){
+static void Idle(bool button_start_requested){
     Output_stopOutput();
-    static FeedbackData_t feedbackData;
-    Slave_getFeedback(&feedbackData); // Get feedback data from the slave unit
 
-    if (feedbackData.Fb_button_pressed){
+    if (button_start_requested){
         Operate_SetState(ROBOT_RUNNING);
-        Output_setStateUpdated(1U);
     }
 }

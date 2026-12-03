@@ -17,6 +17,8 @@
 #define CAMERA_MAX_PAYLOAD_SIZE       255U
 #define CAMERA_UART_TIMEOUT_MS        100U
 #define CAMERA_BUSY_RETRY_DELAY_MS    10U
+#define CAMERA_BOOT_TIMEOUT_MS        5000U
+#define CAMERA_BOOT_RETRY_DELAY_MS    50U
 
 #define PIXY_REQUEST_SYNC_1            0xAE
 #define PIXY_REQUEST_SYNC_2            0xC1
@@ -24,6 +26,8 @@
 #define PIXY_RESPONSE_SYNC_1           0xAF
 #define PIXY_RESPONSE_SYNC_2           0xC1
 
+#define PIXY_TYPE_GET_VERSION          0x0E
+#define PIXY_TYPE_VERSION_RESPONSE     0x0F
 #define PIXY_TYPE_GET_MAIN_FEATURES    0x30
 #define PIXY_TYPE_LINE_RESPONSE        0x31
 #define PIXY_TYPE_ERROR_RESPONSE       0x03
@@ -60,6 +64,8 @@ static esp_err_t sendRequest(void);
 static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us);
 //Get packet from UART message
 static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms);
+static esp_err_t waitForCameraReady(void);
+static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms);
 
 static uint16_t calculateChecksum(const uint8_t *data, size_t length);
 
@@ -73,20 +79,68 @@ static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, Ca
 
 void Camera_Init(void){
     camera_uart_ready = false;
+    memset(&camera_features, 0, sizeof(camera_features));
     esp_err_t err = UART_Init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "UART initialization failed: %s", esp_err_to_name(err));
         return;
     }
-    camera_uart_ready = true;
-
-    memset(&camera_features, 0, sizeof(camera_features)); //Set all of feature value into 0
-
-    err = Camera_setNextTurn(90);
+    ESP_LOGI(TAG, "Waiting for Pixy2 startup (up to %u ms)",
+             CAMERA_BOOT_TIMEOUT_MS);
+    err = waitForCameraReady();
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Pixy2 did not acknowledge initial turn angle: %s",
+        ESP_LOGE(TAG, "Pixy2 startup failed: %s",
                  esp_err_to_name(err));
+        return;
     }
+
+    camera_uart_ready = true;
+    ESP_LOGI(TAG, "Pixy2 is ready");
+}
+
+static esp_err_t waitForCameraReady(void)
+{
+    static const uint8_t version_request[] = {
+        PIXY_REQUEST_SYNC_1, PIXY_REQUEST_SYNC_2, PIXY_TYPE_GET_VERSION, 0x00
+    };
+    const int64_t deadline_us =
+        esp_timer_get_time() + (int64_t)CAMERA_BOOT_TIMEOUT_MS * 1000LL;
+    bool version_received = false;
+
+    while (esp_timer_get_time() < deadline_us) {
+        const int64_t remaining_us = deadline_us - esp_timer_get_time();
+        if (remaining_us <= 0) {
+            break;
+        }
+        uint32_t timeout_ms = (uint32_t)((remaining_us + 999) / 1000);
+        if (timeout_ms > CAMERA_UART_TIMEOUT_MS) {
+            timeout_ms = CAMERA_UART_TIMEOUT_MS;
+        }
+
+        if (!version_received) {
+            if (UART_Transmit(version_request, sizeof(version_request)) ==
+                (int)sizeof(version_request)) {
+                CameraPacket_t response;
+                if (readPacket(&response, timeout_ms) == ESP_OK &&
+                    response.type == PIXY_TYPE_VERSION_RESPONSE &&
+                    response.length >= 6U) {
+                    version_received = true;
+                    continue;
+                }
+            }
+        } else if (setNextTurn(90, timeout_ms) == ESP_OK) {
+            return ESP_OK;
+        }
+
+        // The line program may still be changing after the version responds.
+        if (deadline_us - esp_timer_get_time() <=
+            (int64_t)CAMERA_BOOT_RETRY_DELAY_MS * 1000LL) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(CAMERA_BOOT_RETRY_DELAY_MS));
+    }
+
+    return ESP_ERR_TIMEOUT;
 }
 
 esp_err_t Camera_getMainFeatures(void){
@@ -178,6 +232,11 @@ esp_err_t Camera_setNextTurn(int16_t angle)
         return ESP_ERR_INVALID_STATE;
     }
 
+    return setNextTurn(angle, CAMERA_UART_TIMEOUT_MS);
+}
+
+static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms)
+{
     uint16_t angle_raw = (uint16_t)angle;
 
     const uint8_t request_packet[] = {
@@ -199,7 +258,7 @@ esp_err_t Camera_setNextTurn(int16_t angle)
 
     esp_err_t result = readPacket(
         &response,
-        CAMERA_UART_TIMEOUT_MS
+        timeout_ms
     );
 
     if (result != ESP_OK) {
