@@ -102,7 +102,7 @@ void Robot_Operate(void)
         case ROBOT_MEASURING:
         case ROBOT_DONE:
             Output_stopOutput();
-            if(WIFI_IsResetRequested){
+            if(WIFI_IsResetRequested()){
                 Robot_SetState(ROBOT_IDLE);
                 WIFI_ClearResetRequest();
             }
@@ -112,7 +112,7 @@ void Robot_Operate(void)
             break;
         case ROBOT_ERROR:
             Output_stopOutput();
-            if(WIFI_IsResetRequested){
+            if(WIFI_IsResetRequested()){
                 Robot_SetState(ROBOT_IDLE);
                 WIFI_ClearResetRequest();
             }
