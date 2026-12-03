@@ -38,7 +38,7 @@ Point_t tracking_point;
 #define TRACKING_POINT_Y_MM 0.0f
 
 bool is_line_dectected = 0;
-
+static int lost_count = 0;
 void Line_Init(void){
     Camera_Init();
     tracking_point.x_mm = TRACKING_POINT_X_MM;
@@ -48,6 +48,7 @@ void Line_Init(void){
 void Line_Reset(void){
     isEndline = false;
     is_line_dectected = false;
+    lost_count = 0; //Reset the lost line counter
 }
 
 bool Line_isLineDetected(void)
@@ -70,12 +71,15 @@ void Line_getError(Error_t *error){
     }
     Camera_getFeatures(&feature);
     if(feature.numVectors == 0){ //If lost the line
-        static int lost_count = 0;
+        lost_count = 0;
         lost_count++;
         if(lost_count > 2){
             is_line_dectected = false;
         }
         return;
+    }
+    else{
+        lost_count = 0; //Reset the lost line counter
     }
     is_line_dectected = true;
     P0_pixel.x_mm = feature.vectors->m_x0;

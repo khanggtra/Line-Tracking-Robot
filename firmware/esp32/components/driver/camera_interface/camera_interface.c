@@ -5,6 +5,8 @@
 #include "esp_timer.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +16,7 @@
 
 #define CAMERA_MAX_PAYLOAD_SIZE       255U
 #define CAMERA_UART_TIMEOUT_MS        100U
+#define CAMERA_BUSY_RETRY_DELAY_MS    10U
 
 #define PIXY_REQUEST_SYNC_1            0xAE
 #define PIXY_REQUEST_SYNC_2            0xC1
@@ -23,6 +26,8 @@
 
 #define PIXY_TYPE_GET_MAIN_FEATURES    0x30
 #define PIXY_TYPE_LINE_RESPONSE        0x31
+#define PIXY_TYPE_ERROR_RESPONSE       0x03
+#define PIXY_RESULT_BUSY               (-2)
 
 #define PIXY_FEATURE_VECTOR            0x01
 #define PIXY_FEATURE_INTERSECTION      0x02
@@ -91,23 +96,52 @@ esp_err_t Camera_getMainFeatures(void){
 
     CameraPacket_t packet; //Store the packet which received from Pixy2
     CamFeature_t new_features = {0}; //Store the feature which have been decoded from packet
+    const int64_t deadline_us =
+        esp_timer_get_time() + (int64_t)CAMERA_UART_TIMEOUT_MS * 1000LL;
+    esp_err_t result;
 
-    esp_err_t result = sendRequest();
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to send feature request: %s",
-                 esp_err_to_name(result));
-        return result;
-    }
+    while (1) {
+        if (esp_timer_get_time() >= deadline_us) {
+            return ESP_ERR_TIMEOUT;
+        }
 
-    result = readPacket( //Wait and read the message from Pixy2 and translate it to packet
-        &packet,
-        CAMERA_UART_TIMEOUT_MS
-    );
+        result = sendRequest(); //Send request message
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to send feature request: %s",
+                     esp_err_to_name(result));
+            return result;
+        }
+        //Calcute time remain until deadline
+        int64_t remaining_us = deadline_us - esp_timer_get_time();
+        if (remaining_us <= 0) {
+            return ESP_ERR_TIMEOUT;
+        }
 
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "Pixy2 feature response failed: %s",
-                 esp_err_to_name(result));
-        return result;
+        result = readPacket( //Wait and read the message from Pixy2 and translate it to packet
+            &packet,
+            (uint32_t)((remaining_us + 999) / 1000)
+        );
+
+        if (result != ESP_OK) {
+            ESP_LOGW(TAG, "Pixy2 feature response failed: %s",
+                     esp_err_to_name(result));
+            return result;
+        }
+
+        if ((packet.type == PIXY_TYPE_ERROR_RESPONSE) &&
+            (packet.length == 1U) &&
+            ((int8_t)packet.payload[0] == PIXY_RESULT_BUSY)) {
+            if ((deadline_us - esp_timer_get_time()) <=
+                (int64_t)CAMERA_BUSY_RETRY_DELAY_MS * 1000LL) {
+                return ESP_ERR_TIMEOUT;
+            }
+
+            // Wait for a new frame, then resend within the original timeout.
+            vTaskDelay(pdMS_TO_TICKS(CAMERA_BUSY_RETRY_DELAY_MS));
+            continue;
+        }
+
+        break;
     }
 
     if (packet.type != PIXY_TYPE_LINE_RESPONSE) {

@@ -55,7 +55,10 @@ int UART_Transmit(const uint8_t* data, size_t length){
 
 //Wait to get data and write data to buffer
 int UART_Receive(uint8_t* data, size_t length, uint32_t timeout_ms){
-    TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    // Round up to ticks; a zero timeout remains non-blocking.
+    TickType_t timeout_ticks = (TickType_t)(
+        ((uint64_t)timeout_ms * configTICK_RATE_HZ + 999U) / 1000U
+    );
     return uart_read_bytes(
         UART_PORT,
         data,
