@@ -33,6 +33,7 @@
 #define PIXY_FEATURE_SECTION_BARCODE      0x04
 
 #define PIXY_VECTOR_SIZE               6U
+#define PIXY_INTERSECTION_SIZE         28U
 #define PIXY_BARCODE_SIZE              4U
 
 #define PIXY_TYPE_SET_NEXT_TURN  0x3A
@@ -395,8 +396,8 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
             return ESP_ERR_INVALID_SIZE;
         }
 
-        // Each intersection header contains 4 bytes.
-        if ((length - offset) < 4U) {
+        // Each intersection includes a 4-byte header and six 4-byte line slots.
+        if ((length - offset) < PIXY_INTERSECTION_SIZE) {
             return ESP_ERR_INVALID_SIZE;
         }
 
@@ -416,7 +417,7 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
         size_t branch_data_size =
             (size_t)intersection->m_n * 4U;
 
-        if ((length - offset) < branch_data_size) {
+        if (branch_data_size > (PIXY_INTERSECTION_SIZE - 4U)) {
             return ESP_ERR_INVALID_SIZE;
         }
 
@@ -437,6 +438,9 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
 
             offset += 4U;
         }
+
+        // Skip unused line slots in the fixed-size intersection record.
+        offset += PIXY_INTERSECTION_SIZE - 4U - branch_data_size;
 
         intersection_count++;
     }
