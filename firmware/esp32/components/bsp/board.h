@@ -18,6 +18,9 @@
 #define UART_BAUDRATE 115200
 #define UART_PORT UART_NUM_1
 
+//Weight sensor
+#define WS_PIN 34
+
 
 //Sonasensor
 #define PIN_TRIG 4

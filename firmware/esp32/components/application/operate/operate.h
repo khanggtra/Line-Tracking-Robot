@@ -17,6 +17,9 @@ void Operate_Init(void);
 void Operate_SetState(RobotState_t newState);
 RobotState_t Operate_GetState(void);
 
+// Confirmed load from the ADC measurement, in kilograms (0 until confirmed).
+float Operate_GetPayloadMassKg(void);
+
 // Select output references after the scheduler samples the robot.
 void Operate_Run(void);
 

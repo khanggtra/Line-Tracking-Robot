@@ -63,7 +63,11 @@ typedef struct{
 
 void Camera_Init(void);
 esp_err_t Camera_getMainFeatures(void); //Request and received features from Pixy2 
+// Keep the primary tracking vector and refresh barcode positions with getAllFeatures.
+esp_err_t Camera_getMainFeaturesWithBarcodes(void);
 void Camera_getFeatures(CamFeature_t *output); //Get feature
+// Default intersection turn in degrees (-180..180): 0 straight, +90 left, -90 right.
+esp_err_t Camera_setDefaultTurn(int16_t angle);
 esp_err_t Camera_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection 
 
 #endif /*CAMERA_INTERFACE_H*/

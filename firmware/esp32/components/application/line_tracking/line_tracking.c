@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "esp_log.h"
 
 #define UNDISTORT_ITERATIONS  5U
 #define DENOMINATOR_EPSILON   1e-6f
@@ -10,11 +11,11 @@
 #define LINE_EPSILON      1e-6f
 #define LINE_LOST_FRAME_LIMIT 8
 
+#define BARCODE_LOAD  0
+#define BARCODE_DEST  1
 
-
-
-volatile static bool isEndline = 0;
-
+static Routine_t route = MOVING_TO_LOAD;
+static const char *TAG = "LINE_TRACKING";
 
 // Camera intrinsic parameters
 static const float FX = 893.1910f;  
@@ -45,11 +46,13 @@ void Line_Init(void){
     Line_Reset();
     tracking_point.x_mm = TRACKING_POINT_X_MM;
     tracking_point.y_mm = TRACKING_POINT_Y_MM;
+
+    Line_setDefaultTurn(90);
 }
 
 void Line_Reset(void){
     line_vector_valid = false;
-    isEndline = false;
+    route = MOVING_TO_LOAD;
     is_line_dectected = false;
     lost_count = 0; //Reset the lost line counter
 }
@@ -60,22 +63,27 @@ bool Line_isLineDetected(void)
 }
 //Transfer pixel coordination to world coordination
 static void pixel2mm(Point_t *point_pixel, Point_t *point_mm);
+static void updateRoute(const CamFeature_t *feature);
 //Get error
 Error_t error;
 void Line_getError(Error_t *error){
-    // End-of-line status belongs to this sample, including failed reads.
-    isEndline = false;
     line_vector_valid = false;
     CamFeature_t feature;
     Point_t P0_pixel;
     Point_t P1_pixel;
     Point_t  P0_mm;
     Point_t P1_mm;
-    if (Camera_getMainFeatures() != ESP_OK) {
+    const bool approaching = route == APPROACHING_LOAD || route == APPROACHING_DEST;
+    const esp_err_t camera_result = approaching
+        ? Camera_getMainFeaturesWithBarcodes()
+        : Camera_getMainFeatures();
+    if (camera_result != ESP_OK) {
         is_line_dectected = false;
         return;
     }
     Camera_getFeatures(&feature);
+    // Arrival must still be recognized when the barcode frame has no line.
+    updateRoute(&feature);
     if(feature.numVectors == 0){ //If lost the line
         if (lost_count < LINE_LOST_FRAME_LIMIT) {
             lost_count++;
@@ -112,7 +120,6 @@ void Line_getError(Error_t *error){
     };
     line_vector_valid = true;
 
-    isEndline = (P1_mm.y_mm < TRACKING_POINT_Y_MM);
     float delta_x = P1_mm.x_mm - P0_mm.x_mm;
     float delta_y = P1_mm.y_mm - P0_mm.y_mm;
 
@@ -133,13 +140,72 @@ bool Line_getVectorMM(LineVectorMM_t *vector){
     return true;
 }
 
+void Line_setDefaultTurn(int16_t angle){
+    Camera_setDefaultTurn(angle);
+}
 //Set the next turn to track when enter a intersection 
-void Line_setNextTurn(int16_t angle){
-    Camera_setNextTurn(angle);
+esp_err_t Line_setNextTurn(int16_t angle){
+    return Camera_setNextTurn(angle);
 }
 
-bool Line_isEndLine(){
-    return isEndline;
+Routine_t Line_GetRoute(void){
+    return route;
+}
+
+void Line_SetRoute(Routine_t new_route){
+    route = new_route;
+}
+
+static void updateRoute(const CamFeature_t *feature){
+    uint8_t target_code;
+    Routine_t approaching;
+    Routine_t arrived;
+
+    switch (route) {
+        case MOVING_TO_LOAD:
+        case APPROACHING_LOAD:
+            target_code = BARCODE_LOAD;
+            approaching = APPROACHING_LOAD;
+            arrived = ARRIVED_AT_LOAD;
+            break;
+        case MOVING_TO_DEST:
+        case APPROACHING_DEST:
+            target_code = BARCODE_DEST;
+            approaching = APPROACHING_DEST;
+            arrived = ARRIVED_AT_DEST;
+            break;
+        default:
+            // Arrival and loading stay latched until the operating logic advances.
+            return;
+    }
+
+    for (uint8_t i = 0; i < feature->numBarcodes; i++) {
+        if (feature->barcodes[i].m_code != target_code) {
+            continue;
+        }
+
+        Point_t barcode_pixel = {
+            .x_mm = feature->barcodes[i].m_x,
+            .y_mm = feature->barcodes[i].m_y
+        };
+        Point_t barcode_mm;
+        pixel2mm(&barcode_pixel, &barcode_mm);
+        if (!isfinite(barcode_mm.x_mm) || !isfinite(barcode_mm.y_mm)) {
+            continue;
+        }
+
+        const Routine_t next_route =
+            barcode_mm.y_mm <= TRACKING_POINT_Y_MM ? arrived : approaching;
+        if (route != next_route) {
+            ESP_LOGI(TAG, "barcode=%u y_mm=%.1f route=%d",
+                     (unsigned int)target_code, (double)barcode_mm.y_mm,
+                     (int)next_route);
+        }
+        route = next_route;
+        if (route == arrived) {
+            return;
+        }
+    }
 }
 
 static void pixel2mm(Point_t *point_pixel, Point_t *point_mm){

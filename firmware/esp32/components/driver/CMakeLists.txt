@@ -9,6 +9,7 @@ idf_component_register(
         "wifi/wifi_core/wifi_core.c"
         "wifi/wifi_tcp/wifi_tcp.c"
         "wifi/wifi_ota/wifi_ota.c"
+        "wsensor_interface/wsensor.c"
 
     INCLUDE_DIRS
         "."
@@ -20,10 +21,12 @@ idf_component_register(
         "wifi/wifi_tcp"
         "wifi/wifi_interface"
         "wifi/wifi_ota"
+        "wsensor_interface"
 
     REQUIRES
         esp_driver_spi
         esp_driver_uart
+        esp_adc
         esp_timer
         bsp
         esp_wifi

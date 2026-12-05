@@ -5,13 +5,13 @@
 
 Control_t control_signal;
 
-static const float desired_velocity_mps = 0.6f;
+static float desired_velocity_mps = VELOCITY_DEFAULT;
 static const float desired_omega_radps = 0.0f;
 
 // DA2.xlsx measures radii down to 197.25895 mm; round up into that range.
 static const float minimum_turning_radius_mm = 100.0f;
 // appro2.m fits the steering-to-servo model over [-30, 30] degrees.
-static const float steering_calibration_limit_deg = 40.0f;
+static const float steering_calibration_limit_deg = 60.0f;
 // Match the mechanical limits enforced by STM32's rcservo_driver.h.
 static const float servo_angle_limit_deg = 40.0f;
 
@@ -28,7 +28,6 @@ Control_t Controller_update(void){
         Controller_Reset();
         return control_signal;
     }
-
     // Sampling publishes lateral error in mm; the controller uses SI units.
     const float lateral_error_m = sample.e2 / 1000.0f;
     float v_c_mps = desired_velocity_mps * cosf(sample.e3);
@@ -63,6 +62,10 @@ Control_t Controller_update(void){
     // The SPI command uses tenths of a degree, with symmetric rounding.
     control_signal.angle_c_ddegrees = (int16_t)lroundf(angle_deg * 10.0f);
     return control_signal;
+}
+
+void Controller_SetDVelocity(float desired_velocity){
+    desired_velocity_mps = desired_velocity;
 }
 
 void Controller_Reset(void){

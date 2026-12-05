@@ -34,6 +34,11 @@
 #define PIXY_TYPE_ERROR_RESPONSE       0x03
 #define PIXY_RESULT_BUSY               (-2)
 
+#define PIXY_GET_MAIN_FEATURES         0x00
+#define PIXY_GET_ALL_FEATURES          0x01
+#define PIXY_TRACKER_VALID             0x00
+#define PIXY_TRACKER_TRAILING          0x01
+
 #define PIXY_FEATURE_VECTOR            0x01
 #define PIXY_FEATURE_INTERSECTION      0x02
 #define PIXY_FEATURE_BARCODE           0x04
@@ -46,7 +51,8 @@
 #define PIXY_INTERSECTION_SIZE         28U
 #define PIXY_BARCODE_SIZE              4U
 
-#define PIXY_TYPE_SET_NEXT_TURN  0x3A
+#define PIXY_TYPE_SET_NEXT_TURN         0x3A
+#define PIXY_TYPE_SET_DEFAULT_TURN      0x3C
 
 static const char *TAG = "CAMERA";
 
@@ -60,13 +66,16 @@ typedef struct {
 static CamFeature_t camera_features;
 static bool camera_uart_ready;
 //Send request message via UART
-static esp_err_t sendRequest(void);
+static esp_err_t sendRequest(uint8_t request_type, uint8_t features);
+static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
+                                 CamFeature_t *output, int64_t deadline_us);
+static esp_err_t updateFeatures(bool track_barcodes);
 //Re-read the message frome ring buffer until get enough data (length)
 static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us);
 //Get packet from UART message
 static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms);
 static esp_err_t waitForCameraReady(void);
-static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms);
+static esp_err_t setTurn(uint8_t request_type, int16_t angle, uint32_t timeout_ms);
 static esp_err_t setLamp(bool upper, bool lower);
 
 static uint16_t calculateChecksum(const uint8_t *data, size_t length);
@@ -172,7 +181,7 @@ static esp_err_t waitForCameraReady(void)
                     continue;
                 }
             }
-        } else if (setNextTurn(90, timeout_ms) == ESP_OK) {
+        } else if (setTurn(PIXY_TYPE_SET_NEXT_TURN, 90, timeout_ms) == ESP_OK) {
             return ESP_OK;
         }
 
@@ -188,14 +197,59 @@ static esp_err_t waitForCameraReady(void)
 }
 
 esp_err_t Camera_getMainFeatures(void){
+    return updateFeatures(false);
+}
+
+esp_err_t Camera_getMainFeaturesWithBarcodes(void){
+    return updateFeatures(true);
+}
+
+static esp_err_t updateFeatures(bool track_barcodes){
     if (!camera_uart_ready) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    CameraPacket_t packet; //Store the packet which received from Pixy2
-    CamFeature_t new_features = {0}; //Store the feature which have been decoded from packet
+    CamFeature_t new_features = {0};
     const int64_t deadline_us =
         esp_timer_get_time() + (int64_t)CAMERA_UART_TIMEOUT_MS * 1000LL;
+    esp_err_t result = requestFeatures(
+        PIXY_GET_MAIN_FEATURES,
+        PIXY_FEATURE_VECTOR | PIXY_FEATURE_INTERSECTION | PIXY_FEATURE_BARCODE,
+        &new_features, deadline_us);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (track_barcodes) {
+        // Main features report a barcode only once. All features keep its position
+        // updated, but their vectors must not replace the primary tracking vector.
+        CamFeature_t barcode_features = {0};
+        result = requestFeatures(PIXY_GET_ALL_FEATURES, PIXY_FEATURE_BARCODE,
+                                 &barcode_features, deadline_us);
+        if (result != ESP_OK) {
+            return result;
+        }
+
+        new_features.numBarcodes = 0;
+        for (uint8_t i = 0; i < barcode_features.numBarcodes; i++) {
+            const Barcode_t *barcode = &barcode_features.barcodes[i];
+            // getAllFeatures also includes trackers still awaiting validation.
+            if (barcode->m_flags != PIXY_TRACKER_VALID &&
+                barcode->m_flags != PIXY_TRACKER_TRAILING) {
+                continue;
+            }
+            new_features.barcodes[new_features.numBarcodes++] = *barcode;
+        }
+    }
+
+    // Both requests share one deadline; publish only a complete, valid sample.
+    camera_features = new_features;
+    return ESP_OK;
+}
+
+static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
+                                 CamFeature_t *output, int64_t deadline_us){
+    CameraPacket_t packet;
     esp_err_t result;
 
     while (1) {
@@ -203,7 +257,7 @@ esp_err_t Camera_getMainFeatures(void){
             return ESP_ERR_TIMEOUT;
         }
 
-        result = sendRequest(); //Send request message
+        result = sendRequest(request_type, features);
         if (result != ESP_OK) {
             ESP_LOGW(TAG, "Failed to send feature request: %s",
                      esp_err_to_name(result));
@@ -246,20 +300,11 @@ esp_err_t Camera_getMainFeatures(void){
         return ESP_ERR_INVALID_RESPONSE;
     }
 
-    result = parseFeatures( //Get feature from packet
+    return parseFeatures(
         packet.payload,
         packet.length,
-        &new_features
+        output
     );
-
-    if (result != ESP_OK) {
-        return result;
-    }
-
-    // Update camera data only after the whole packet is valid.
-    camera_features = new_features;
-
-    return ESP_OK;
 }
 
 void Camera_getFeatures(CamFeature_t *output){
@@ -269,6 +314,20 @@ void Camera_getFeatures(CamFeature_t *output){
 
     *output = camera_features;
 }
+
+esp_err_t Camera_setDefaultTurn(int16_t angle)
+{
+    if (!camera_uart_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (angle < -180 || angle > 180) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    return setTurn(PIXY_TYPE_SET_DEFAULT_TURN, angle, CAMERA_UART_TIMEOUT_MS);
+}
+
 //Set the next turn to track when enter a intersection 
 esp_err_t Camera_setNextTurn(int16_t angle)
 {
@@ -276,17 +335,17 @@ esp_err_t Camera_setNextTurn(int16_t angle)
         return ESP_ERR_INVALID_STATE;
     }
 
-    return setNextTurn(angle, CAMERA_UART_TIMEOUT_MS);
+    return setTurn(PIXY_TYPE_SET_NEXT_TURN, angle, CAMERA_UART_TIMEOUT_MS);
 }
 
-static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms)
+static esp_err_t setTurn(uint8_t request_type, int16_t angle, uint32_t timeout_ms)
 {
     uint16_t angle_raw = (uint16_t)angle;
 
     const uint8_t request_packet[] = {
         PIXY_REQUEST_SYNC_1,
         PIXY_REQUEST_SYNC_2,
-        PIXY_TYPE_SET_NEXT_TURN,
+        request_type,
         0x02,                               // Payload length
         (uint8_t)(angle_raw & 0xFF),        // Lower byte
         (uint8_t)((angle_raw >> 8) & 0xFF)  // Higher byte
@@ -314,19 +373,25 @@ static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms)
         return ESP_ERR_INVALID_RESPONSE;
     }
 
-    return ESP_OK;
+    const uint32_t camera_result =
+        (uint32_t)response.payload[0] |
+        ((uint32_t)response.payload[1] << 8) |
+        ((uint32_t)response.payload[2] << 16) |
+        ((uint32_t)response.payload[3] << 24);
+
+    return (int32_t)camera_result < 0 ? ESP_FAIL : ESP_OK;
 }
 
 //Request transmission
 
-static esp_err_t sendRequest(void){
-    static const uint8_t request_packet[] = {
+static esp_err_t sendRequest(uint8_t request_type, uint8_t features){
+    const uint8_t request_packet[] = {
         PIXY_REQUEST_SYNC_1,
         PIXY_REQUEST_SYNC_2,
         PIXY_TYPE_GET_MAIN_FEATURES,
         0x02,   //Length of payload
-        0x00,   //Select request type 0x00: request main features
-        PIXY_FEATURE_VECTOR | PIXY_FEATURE_INTERSECTION | PIXY_FEATURE_BARCODE
+        request_type,
+        features
     };
 
     return UART_Transmit(request_packet, sizeof(request_packet)) ==

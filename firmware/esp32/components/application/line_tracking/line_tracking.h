@@ -18,12 +18,24 @@ typedef struct {
     uint8_t index;
 } LineVectorMM_t;
 
+typedef enum{
+    MOVING_TO_LOAD = 0,
+    APPROACHING_LOAD,
+    ARRIVED_AT_LOAD,
+    LOADING,
+    MOVING_TO_DEST,
+    APPROACHING_DEST,
+    ARRIVED_AT_DEST
+}Routine_t;
+
 void Line_Init(void);
 void Line_Reset(void);
 bool Line_isLineDetected(void); //check if line is detected.
 void Line_getError(Error_t *error);
 bool Line_getVectorMM(LineVectorMM_t *vector);
-void Line_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection 
-bool Line_isEndLine();
+void Line_setDefaultTurn(int16_t angle);
+esp_err_t Line_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection
+Routine_t Line_GetRoute(void);
+void Line_SetRoute(Routine_t new_route);
 
 #endif /*LINE_TRACKING_H*/

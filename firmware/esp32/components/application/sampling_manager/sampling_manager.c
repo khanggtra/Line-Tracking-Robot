@@ -42,7 +42,7 @@ void Sampling_updateSample(void){
         line_vector.index = vector_mm.index;
     }
     Slave_getFeedback(&slave_fb);
-    float velocity = slave_fb.Fb_speed_meassured_rpm * WHEEL_DIAMETER / (60 * RATIO);
+    float velocity = slave_fb.Fb_speed_meassured_rpm * M_PI * WHEEL_DIAMETER / (60 * MOTOR2WHEEL_RATIO);
 
     portENTER_CRITICAL(&sample_mux);
     sample.e2 = error.delta_x;
@@ -83,7 +83,7 @@ esp_err_t Sampling_sendStatus(void){
     telemetry.line_detected = camera_sample_fresh && current_sample.line_detected;
     telemetry.line_vector = current_sample.line_vector;
     telemetry.line_vector.valid = camera_sample_fresh && telemetry.line_vector.valid;
-    telemetry.payload_mass_kg = 0;
+    telemetry.payload_mass_kg = Operate_GetPayloadMassKg();
     return WIFI_UpdateTelemetry(&telemetry);
 }
 
