@@ -6,9 +6,11 @@
 #include "controller.h"
 #include "wifi_interface.h"
 #include "freertos/FreeRTOS.h"
+#include "esp_log.h"
 
 #include <math.h>
 
+static const char *TAG = "OPERATE";
 static portMUX_TYPE robotStateMux = portMUX_INITIALIZER_UNLOCKED;
 static RobotState_t robotState = ROBOT_IDLE;
 static WIFI_ManualCommand_t manualCommand = {0};
@@ -38,7 +40,7 @@ void Operate_SetState(RobotState_t newState)
     taskEXIT_CRITICAL(&robotStateMux);
 }
 
-static void Idle(bool button_start_requested);
+static void WaitForStart(bool button_start_requested);
 
 void Operate_Run(void)
 {
@@ -47,6 +49,11 @@ void Operate_Run(void)
     const bool button_pressed = feedback.Fb_button_pressed != 0U;
     const bool button_start_requested = button_pressed && !buttonFeedbackSeen;
     buttonFeedbackSeen = button_pressed;
+    if (button_start_requested) {
+        ESP_LOGI(TAG, "STM32 button received: state=%d line=%d end=%d",
+                 (int)Operate_GetState(), (int)Line_isLineDetected(),
+                 (int)Line_isEndLine());
+    }
     // Keep acknowledging until STM32 reports that the button event is cleared.
     Output_setStateUpdated(button_pressed ? 1U : 0U);
     if (WIFI_IsResetRequested())
@@ -78,14 +85,16 @@ void Operate_Run(void)
     switch (Operate_GetState())
     {
         case ROBOT_RUNNING: {
-            if (Line_isEndLine())
-            {
-                Operate_SetState(ROBOT_DONE);
-                Output_stopOutput();
-                break;
-            }
+            // if (Line_isEndLine())
+            // {
+            //     ESP_LOGI(TAG, "End of line detected; stopping in DONE");
+            //     Operate_SetState(ROBOT_DONE);
+            //     Output_stopOutput();
+            //     break;
+            // }
             if (!Line_isLineDetected())
             {
+                ESP_LOGW(TAG, "Line unavailable; stopping in ERROR");
                 Operate_SetState(ROBOT_ERROR);
                 Output_stopOutput();
                 break;
@@ -116,16 +125,12 @@ void Operate_Run(void)
             break;
         }
         case ROBOT_IDLE:
-            Idle(button_start_requested);
+        case ROBOT_DONE:
+        case ROBOT_ERROR:
+            WaitForStart(button_start_requested);
             break;
         case ROBOT_MEASURING:
-        case ROBOT_DONE:
-            Output_stopOutput();
-            break;
         case ROBOT_PAUSED:
-            Output_stopOutput();
-            break;
-        case ROBOT_ERROR:
             Output_stopOutput();
             break;
         default:
@@ -134,10 +139,12 @@ void Operate_Run(void)
     }
 }
 
-static void Idle(bool button_start_requested){
+static void WaitForStart(bool button_start_requested){
     Output_stopOutput();
 
     if (button_start_requested){
+        Controller_Reset();
         Operate_SetState(ROBOT_RUNNING);
+        ESP_LOGI(TAG, "Physical button starts a new RUNNING cycle");
     }
 }

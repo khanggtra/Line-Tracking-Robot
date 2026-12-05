@@ -40,7 +40,7 @@ static bool manual_command_pending = false;
 static WIFI_ManualCommand_t manual_command = {0};
 static bool client_connected = false;
 
-static void tcp_client_task(void *arg);
+static void tcp_handle_client(int client_socket);
 static void tcp_server_task(void *arg);
 
 static const char *tcp_find_json_value(const char *json, const char *key)
@@ -193,7 +193,9 @@ static void tcp_process_command(const char *command)
             manual_command_pending = true;
             portEXIT_CRITICAL(&tcp_mux);
 
-            ESP_LOGI(TAG, "MANUAL command received");
+            ESP_LOGI(TAG, "MANUAL command received: speed=%d mm/s angle=%d ddeg",
+                     (int)(velocity * 1000.0 + 0.5),
+                     (int)new_command.angle_ddegrees);
         }
     }
     else
@@ -282,10 +284,8 @@ static esp_err_t tcp_send_telemetry(int client_socket)
     return ESP_OK;
 }
 
-static void tcp_client_task(void *arg)
+static void tcp_handle_client(int client_socket)
 {
-    int client_socket = (int)(intptr_t)arg;
-
     char rx_buffer[TCP_RX_BUFFER_SIZE];
     char command_buffer[TCP_RX_BUFFER_SIZE];
 
@@ -378,7 +378,6 @@ static void tcp_client_task(void *arg)
     client_connected = false;
     portEXIT_CRITICAL(&tcp_mux);
 
-    vTaskDelete(NULL);
 }
 
 static void tcp_server_task(void *arg)
@@ -447,7 +446,7 @@ static void tcp_server_task(void *arg)
             continue;
         }
 
-        tcp_client_task((void *)(intptr_t)client_socket);
+        tcp_handle_client(client_socket);
     }
 }
 

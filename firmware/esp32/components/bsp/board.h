@@ -14,7 +14,8 @@
 //UART
 #define PIN_UART_TX 17
 #define PIN_UART_RX 16
-#define UART_BAUDRATE 19200
+// Must match the UART baudrate configured in PixyMon.
+#define UART_BAUDRATE 115200
 #define UART_PORT UART_NUM_1
 
 
@@ -23,6 +24,9 @@
 #define PIN_ECHO 0
 
 //Wifi config
+// Set to 1 to enable the AP, TCP commands, telemetry and OTA at startup.
+#define APP_WIFI_ENABLED 1
+
 /* Wi-Fi Access Point */
 #define WIFI_AP_SSID            "ROBOT_ESP32"
 #define WIFI_AP_PASSWORD        "robot123"

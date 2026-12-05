@@ -8,6 +8,7 @@
 #define DENOMINATOR_EPSILON   1e-6f
 
 #define LINE_EPSILON      1e-6f
+#define LINE_LOST_FRAME_LIMIT 8
 
 
 
@@ -76,9 +77,10 @@ void Line_getError(Error_t *error){
     }
     Camera_getFeatures(&feature);
     if(feature.numVectors == 0){ //If lost the line
-        lost_count = 0;
-        lost_count++;
-        if(lost_count > 2){
+        if (lost_count < LINE_LOST_FRAME_LIMIT) {
+            lost_count++;
+        }
+        if(lost_count >= LINE_LOST_FRAME_LIMIT){
             is_line_dectected = false;
         }
         return;

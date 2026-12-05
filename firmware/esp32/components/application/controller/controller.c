@@ -8,6 +8,13 @@ Control_t control_signal;
 static const float desired_velocity_mps = 0.6f;
 static const float desired_omega_radps = 0.0f;
 
+// DA2.xlsx measures radii down to 197.25895 mm; round up into that range.
+static const float minimum_turning_radius_mm = 100.0f;
+// appro2.m fits the steering-to-servo model over [-30, 30] degrees.
+static const float steering_calibration_limit_deg = 40.0f;
+// Match the mechanical limits enforced by STM32's rcservo_driver.h.
+static const float servo_angle_limit_deg = 40.0f;
+
 void Controller_Init(void){
     control_signal = (Control_t){0};
 }
@@ -17,17 +24,44 @@ Control_t Controller_update(void){
     SamplingManager_t sample;
     Sampling_getSample(&sample);
 
+    if (!isfinite(sample.e2) || !isfinite(sample.e3)) {
+        Controller_Reset();
+        return control_signal;
+    }
+
+    // Sampling publishes lateral error in mm; the controller uses SI units.
+    const float lateral_error_m = sample.e2 / 1000.0f;
     float v_c_mps = desired_velocity_mps * cosf(sample.e3);
     float omega_c = desired_omega_radps
-                  + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * sample.e2
+                  + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * lateral_error_m
                   + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
     float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;
     float motor_rpm = v_c_mps * 60.0f * MOTOR2WHEEL_RATIO /
                       (M_PI * wheel_diameter_m);
 
+    // The unsigned speed reference cannot represent reverse motion.
+    if (!isfinite(motor_rpm) || motor_rpm <= 0.0f || !isfinite(omega_c)) {
+        Controller_Reset();
+        return control_signal;
+    }
+    if (motor_rpm > (float)UINT16_MAX) {
+        motor_rpm = (float)UINT16_MAX;
+    }
+
+    float angle_deg = omg2deg(v_c_mps * 1000.0f, omega_c);
+    if (!isfinite(angle_deg)) {
+        Controller_Reset();
+        return control_signal;
+    }
+    if (angle_deg < -servo_angle_limit_deg) {
+        angle_deg = -servo_angle_limit_deg;
+    } else if (angle_deg > servo_angle_limit_deg) {
+        angle_deg = servo_angle_limit_deg;
+    }
+
     control_signal.v_c_rpm = (uint16_t)(motor_rpm + 0.5f);
-    control_signal.angle_c_ddegrees =
-        (int16_t)omg2deg(v_c_mps * 1000.0f, omega_c);
+    // The SPI command uses tenths of a degree, with symmetric rounding.
+    control_signal.angle_c_ddegrees = (int16_t)lroundf(angle_deg * 10.0f);
     return control_signal;
 }
 
@@ -37,43 +71,36 @@ void Controller_Reset(void){
 }
 static float R2steering(float R)
 {
-    if (fabsf(R) > 2000.0f) {
-        return 0.0f;
+    float abs_R = fabsf(R);
+
+    // Saturate tight turns before evaluating the reciprocal-radius polynomial.
+    if (abs_R < minimum_turning_radius_mm) {
+        abs_R = minimum_turning_radius_mm;
     }
 
-    float z = (fabsf(R) - 1298.9877200000f) / 1009.2928400000f;
+    float u = 1000.0f / abs_R;
 
-    float angle_steering = -6.8038758639f;
-    angle_steering = angle_steering * z + 8.3064809152f;
-    angle_steering = angle_steering * z - 1.8336961968f;
-    angle_steering = angle_steering * z + 3.8413694944f;
-    angle_steering = angle_steering * z - 8.1134449802f;
-    angle_steering = angle_steering * z + 10.4552107482f;
+    float angle = -0.8004825953f;
+    angle = angle * u + 13.7002253494f;
+    angle = angle * u - 0.1875228307f;
 
-    return copysignf(fabsf(angle_steering), R);
+    // Preserve steering direction
+    return -copysignf(angle, R);
 }
-static float steering2degrees(float displacement)
+static float steering2degrees(float angle_steering)
 {
-    if (displacement == 0.0f) {
-        return 0.0f;
+    if (angle_steering < -steering_calibration_limit_deg) {
+        angle_steering = -steering_calibration_limit_deg;
+    } else if (angle_steering > steering_calibration_limit_deg) {
+        angle_steering = steering_calibration_limit_deg;
     }
 
-    // Convert displacement to steering angle in radians
-    float angle_steering_rad = fabsf(displacement) / 12.0f;
-
-    // Convert steering angle from radians to degrees
-    float angle_steering_deg = angle_steering_rad * 180.0f / M_PI;
-
-    // Normalize input
-    float z = (angle_steering_deg - 0.7184860526f) / 8.1297100000f;
-
-    // Evaluate the cubic polynomial using Horner's method
-    float degree = 0.4345103684f;
-    degree = degree * z - 0.5476300752f;
-    degree = degree * z + 19.3052150791f;
-    degree = degree * z + 1.5928044594f;
-
-    return copysignf(fabsf(degree), displacement);
+    float z = (angle_steering - -0.4202406695f) / 29.4178734135f;
+    float angle = -0.1858109524f;
+    angle = angle * z + 0.3838690215f;
+    angle = angle * z + -14.7244084071f;
+    angle = angle * z + 0.3296976482f;
+    return angle;
 }
 static float R2degrees(float R){
     float angle_steering = R2steering(R);

@@ -28,6 +28,7 @@
 
 #define PIXY_TYPE_GET_VERSION          0x0E
 #define PIXY_TYPE_VERSION_RESPONSE     0x0F
+#define PIXY_TYPE_SET_LAMP             0x16
 #define PIXY_TYPE_GET_MAIN_FEATURES    0x30
 #define PIXY_TYPE_LINE_RESPONSE        0x31
 #define PIXY_TYPE_ERROR_RESPONSE       0x03
@@ -66,6 +67,7 @@ static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline
 static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms);
 static esp_err_t waitForCameraReady(void);
 static esp_err_t setNextTurn(int16_t angle, uint32_t timeout_ms);
+static esp_err_t setLamp(bool upper, bool lower);
 
 static uint16_t calculateChecksum(const uint8_t *data, size_t length);
 
@@ -96,6 +98,48 @@ void Camera_Init(void){
 
     camera_uart_ready = true;
     ESP_LOGI(TAG, "Pixy2 is ready");
+
+    err = setLamp(true, false);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to turn on Pixy2 lamp: %s",
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "Pixy2 lamp is on");
+    }
+}
+
+static esp_err_t setLamp(bool upper, bool lower)
+{
+    const uint8_t request_packet[] = {
+        PIXY_REQUEST_SYNC_1,
+        PIXY_REQUEST_SYNC_2,
+        PIXY_TYPE_SET_LAMP,
+        0x02,                    // Payload length
+        upper ? 1U : 0U,        // White illumination LEDs
+        lower ? 1U : 0U         // Lower RGB LED
+    };
+
+    if (UART_Transmit(request_packet, sizeof(request_packet)) !=
+        (int)sizeof(request_packet)) {
+        return ESP_FAIL;
+    }
+
+    CameraPacket_t response;
+    esp_err_t err = readPacket(&response, CAMERA_UART_TIMEOUT_MS);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (response.type != 0x01U || response.length != 4U) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    const uint32_t result =
+        (uint32_t)response.payload[0] |
+        ((uint32_t)response.payload[1] << 8) |
+        ((uint32_t)response.payload[2] << 16) |
+        ((uint32_t)response.payload[3] << 24);
+
+    return (int32_t)result < 0 ? ESP_FAIL : ESP_OK;
 }
 
 static esp_err_t waitForCameraReady(void)
