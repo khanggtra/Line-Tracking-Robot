@@ -1,11 +1,11 @@
 #include "controller.h"
 #include "sampling_manager.h"
+#include "velocity_ramp.h"
 
 #include <math.h>
 
 Control_t control_signal;
 
-static float desired_velocity_mps = VELOCITY_DEFAULT;
 static const float desired_omega_radps = 0.0f;
 
 // DA2.xlsx measures radii down to 197.25895 mm; round up into that range.
@@ -16,7 +16,8 @@ static const float steering_calibration_limit_deg = 60.0f;
 static const float servo_angle_limit_deg = 40.0f;
 
 void Controller_Init(void){
-    control_signal = (Control_t){0};
+    Controller_Reset();
+    Controller_SetDVelocity(VELOCITY_DEFAULT);
 }
 static float omg2deg(float velocity_mmps, float omega);
 
@@ -28,6 +29,7 @@ Control_t Controller_update(void){
         Controller_Reset();
         return control_signal;
     }
+    const float desired_velocity_mps = VelocityRamp_GetVelocity();
     // Sampling publishes lateral error in mm; the controller uses SI units.
     const float lateral_error_m = sample.e2 / 1000.0f;
     float v_c_mps = desired_velocity_mps * cosf(sample.e3);
@@ -39,8 +41,13 @@ Control_t Controller_update(void){
                       (M_PI * wheel_diameter_m);
 
     // The unsigned speed reference cannot represent reverse motion.
-    if (!isfinite(motor_rpm) || motor_rpm <= 0.0f || !isfinite(omega_c)) {
+    if (!isfinite(motor_rpm) || !isfinite(omega_c)) {
         Controller_Reset();
+        return control_signal;
+    }
+    if (motor_rpm <= 0.0f) {
+        // Zero is valid at ramp startup; preserve its target and time base.
+        control_signal = (Control_t){0};
         return control_signal;
     }
     if (motor_rpm > (float)UINT16_MAX) {
@@ -65,10 +72,11 @@ Control_t Controller_update(void){
 }
 
 void Controller_SetDVelocity(float desired_velocity){
-    desired_velocity_mps = desired_velocity;
+    VelocityRamp_SetTarget(desired_velocity);
 }
 
 void Controller_Reset(void){
+    VelocityRamp_Reset();
     control_signal.angle_c_ddegrees = 0;
     control_signal.v_c_rpm = 0;
 }

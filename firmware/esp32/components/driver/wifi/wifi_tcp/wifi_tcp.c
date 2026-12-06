@@ -29,6 +29,7 @@ static portMUX_TYPE tcp_mux = portMUX_INITIALIZER_UNLOCKED;
 static WIFI_Telemetry_t telemetry_data = {
     .velocity_mps = 0.0f,
     .payload_mass_kg = 0.0f,
+    .wsensor_adc = -1,
     .line_error_mm = 0.0f,
     .line_detected = false,
     .state = WIFI_ROBOT_STATE_IDLE
@@ -250,6 +251,7 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "{\"type\":\"telemetry\","
         "\"velocity_mps\":%.3f,"
         "\"payload_mass_kg\":%.3f,"
+        "\"wsensor_adc\":%d,"
         "\"line_error_mm\":%.3f,"
         "\"line_detected\":%s,"
         "\"line_vector\":{\"valid\":%s,\"units\":\"mm\","
@@ -257,6 +259,7 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "\"state\":\"%s\"}\n",
         (double)data.velocity_mps,
         (double)data.payload_mass_kg,
+        (int)data.wsensor_adc,
         (double)data.line_error_mm,
         data.line_detected ? "true" : "false",
         data.line_vector.valid ? "true" : "false",

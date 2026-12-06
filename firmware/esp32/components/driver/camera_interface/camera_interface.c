@@ -69,7 +69,7 @@ static bool camera_uart_ready;
 static esp_err_t sendRequest(uint8_t request_type, uint8_t features);
 static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
                                  CamFeature_t *output, int64_t deadline_us);
-static esp_err_t updateFeatures(bool track_barcodes);
+static esp_err_t updateFeatures(uint8_t continuous_features);
 //Re-read the message frome ring buffer until get enough data (length)
 static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us);
 //Get packet from UART message
@@ -108,13 +108,13 @@ void Camera_Init(void){
     camera_uart_ready = true;
     ESP_LOGI(TAG, "Pixy2 is ready");
 
-    err = setLamp(true, false);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to turn on Pixy2 lamp: %s",
-                 esp_err_to_name(err));
-    } else {
-        ESP_LOGI(TAG, "Pixy2 lamp is on");
-    }
+    // err = setLamp(true, false);
+    // if (err != ESP_OK) {
+    //     ESP_LOGW(TAG, "Failed to turn on Pixy2 lamp: %s",
+    //              esp_err_to_name(err));
+    // } else {
+    //     ESP_LOGI(TAG, "Pixy2 lamp is on");
+    // }
 }
 
 static esp_err_t setLamp(bool upper, bool lower)
@@ -197,14 +197,18 @@ static esp_err_t waitForCameraReady(void)
 }
 
 esp_err_t Camera_getMainFeatures(void){
-    return updateFeatures(false);
+    return updateFeatures(0U);
 }
 
 esp_err_t Camera_getMainFeaturesWithBarcodes(void){
-    return updateFeatures(true);
+    return updateFeatures(PIXY_FEATURE_BARCODE);
 }
 
-static esp_err_t updateFeatures(bool track_barcodes){
+esp_err_t Camera_getMainFeaturesWithIntersections(void){
+    return updateFeatures(PIXY_FEATURE_INTERSECTION);
+}
+
+static esp_err_t updateFeatures(uint8_t continuous_features){
     if (!camera_uart_ready) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -220,25 +224,32 @@ static esp_err_t updateFeatures(bool track_barcodes){
         return result;
     }
 
-    if (track_barcodes) {
-        // Main features report a barcode only once. All features keep its position
-        // updated, but their vectors must not replace the primary tracking vector.
-        CamFeature_t barcode_features = {0};
-        result = requestFeatures(PIXY_GET_ALL_FEATURES, PIXY_FEATURE_BARCODE,
-                                 &barcode_features, deadline_us);
+    if (continuous_features != 0U) {
+        // Main features report each barcode/intersection only once. All features
+        // refresh visibility without replacing the primary tracking vector.
+        CamFeature_t visible_features = {0};
+        result = requestFeatures(PIXY_GET_ALL_FEATURES, continuous_features,
+                                 &visible_features, deadline_us);
         if (result != ESP_OK) {
             return result;
         }
 
-        new_features.numBarcodes = 0;
-        for (uint8_t i = 0; i < barcode_features.numBarcodes; i++) {
-            const Barcode_t *barcode = &barcode_features.barcodes[i];
-            // getAllFeatures also includes trackers still awaiting validation.
-            if (barcode->m_flags != PIXY_TRACKER_VALID &&
-                barcode->m_flags != PIXY_TRACKER_TRAILING) {
-                continue;
+        if ((continuous_features & PIXY_FEATURE_BARCODE) != 0U) {
+            new_features.numBarcodes = 0;
+            for (uint8_t i = 0; i < visible_features.numBarcodes; i++) {
+                const Barcode_t *barcode = &visible_features.barcodes[i];
+                // getAllFeatures also includes trackers still awaiting validation.
+                if (barcode->m_flags != PIXY_TRACKER_VALID &&
+                    barcode->m_flags != PIXY_TRACKER_TRAILING) {
+                    continue;
+                }
+                new_features.barcodes[new_features.numBarcodes++] = *barcode;
             }
-            new_features.barcodes[new_features.numBarcodes++] = *barcode;
+        }
+        if ((continuous_features & PIXY_FEATURE_INTERSECTION) != 0U) {
+            new_features.numIntersections = visible_features.numIntersections;
+            memcpy(new_features.intersections, visible_features.intersections,
+                   sizeof(new_features.intersections));
         }
     }
 
@@ -591,12 +602,9 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
 
     size_t offset = 0U;
     size_t intersection_count = 0U;
+    Intersection_t ignored_intersection;
 
     while (offset < length) {
-
-        if (intersection_count >= CAMERA_MAX_INTERSECTIONS) {
-            return ESP_ERR_INVALID_SIZE;
-        }
 
         // Each intersection includes a 4-byte header and six 4-byte line slots.
         if ((length - offset) < PIXY_INTERSECTION_SIZE) {
@@ -604,7 +612,9 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
         }
 
         Intersection_t *intersection =
-            &output->intersections[intersection_count];
+            intersection_count < CAMERA_MAX_INTERSECTIONS
+                ? &output->intersections[intersection_count]
+                : &ignored_intersection;
 
         intersection->m_x = data[offset++];
         intersection->m_y = data[offset++];
@@ -648,7 +658,8 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
     }
 
     output->numIntersections =
-        (uint8_t)intersection_count;
+        (uint8_t)(intersection_count < CAMERA_MAX_INTERSECTIONS
+                      ? intersection_count : CAMERA_MAX_INTERSECTIONS);
 
     return ESP_OK;
 }

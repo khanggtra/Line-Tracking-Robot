@@ -23,6 +23,7 @@ typedef struct {
     float e2;
     float e3;
     float velocity;
+    int32_t wsensor_adc; // Raw ADC (0..4095); -1 if the latest read failed.
     bool line_detected;
     WIFI_LineVector_t line_vector;
     int64_t camera_sample_time_us;

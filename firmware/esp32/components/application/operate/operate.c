@@ -2,7 +2,6 @@
 #include "output.h"
 #include "line_tracking.h"
 #include "slaveunit_interface.h"
-#include "wsensor.h"
 #include "sampling_manager.h"
 #include "controller.h"
 #include "wifi_interface.h"
@@ -13,8 +12,11 @@
 #include <math.h>
 
 #define LOAD_PRESENT_ADC_THRESHOLD 800U
-#define LOAD_2KG_ADC_THRESHOLD     1050U
-#define LOAD_CONFIRM_TIME_US      2000000LL
+#define LOAD_2KG_ADC_THRESHOLD     2440
+#define LOAD_CONFIRM_TIME_US      5000000LL
+#define LOAD_DEFAULT_SPEED_TIME_US 2100000LL
+#define DEST_AFTER_LOAD_SPEED_TIME_US 2000000LL
+#define DEST_DEFAULT_SPEED_TIME_US    3000000LL
 
 static const char *TAG = "OPERATE";
 static portMUX_TYPE robotStateMux = portMUX_INITIALIZER_UNLOCKED;
@@ -22,6 +24,8 @@ static RobotState_t robotState = ROBOT_IDLE;
 static WIFI_ManualCommand_t manualCommand = {0};
 static bool buttonFeedbackSeen;
 static int64_t measurementStartUs = -1;
+static int64_t movingToLoadStartUs = -1;
+static int64_t movingToDestStartUs = -1;
 static float payloadMassKg;
 
 static void SetPayloadMassKg(float mass_kg);
@@ -31,14 +35,12 @@ void Operate_Init(void)
 {
     Operate_SetState(ROBOT_IDLE);
     measurementStartUs = -1;
+    movingToLoadStartUs = -1;
+    movingToDestStartUs = -1;
     SetPayloadMassKg(0.0f);
     manualCommand = (WIFI_ManualCommand_t){0};
     buttonFeedbackSeen = false;
     Controller_Init();
-    esp_err_t err = WS_Init();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Weight sensor initialization failed: %s", esp_err_to_name(err));
-    }
 }
 
 RobotState_t Operate_GetState(void)
@@ -55,6 +57,8 @@ void Operate_SetState(RobotState_t newState)
     taskENTER_CRITICAL(&robotStateMux);
     if (robotState != newState) {
         measurementStartUs = -1;
+        movingToLoadStartUs = -1;
+        movingToDestStartUs = -1;
     }
     robotState = newState;
     taskEXIT_CRITICAL(&robotStateMux);
@@ -141,7 +145,7 @@ void Operate_Run(void)
             switch (Line_GetRoute()) {
                 case ARRIVED_AT_LOAD:
                 case LOADING:
-                    ESP_LOGI(TAG, "Arrived at loading point; stopping for measurement");
+                    ESP_LOGI(TAG, "Arrived at loading intersection; stopping in MEASURING");
                     Controller_Reset();
                     Output_stopOutput();
                     Line_SetRoute(LOADING);
@@ -149,15 +153,40 @@ void Operate_Run(void)
                     Operate_SetState(ROBOT_MEASURING);
                     return;
                 case ARRIVED_AT_DEST:
-                    ESP_LOGI(TAG, "Arrived at destination; stopping in DONE");
                     Controller_Reset();
                     Output_stopOutput();
                     Operate_SetState(ROBOT_DONE);
                     return;
-                case MOVING_TO_LOAD:
-                case MOVING_TO_DEST:
-                    Controller_SetDVelocity(VELOCITY_DEFAULT);
+                case MOVING_TO_LOAD: {
+                    const int64_t now_us = esp_timer_get_time();
+                    if (movingToLoadStartUs < 0) {
+                        movingToLoadStartUs = now_us;
+                    }
+                    Controller_SetDVelocity(
+                        now_us - movingToLoadStartUs < LOAD_DEFAULT_SPEED_TIME_US
+                            ? VELOCITY_DEFAULT : VELOCITY_LOW);
                     break;
+                }
+                case MOVE_TO_INTERSECTION:
+                    Controller_SetDVelocity(VELOCITY_AFTER_LOAD);
+                    break;
+                case MOVING_TO_DEST: {
+                    const int64_t now_us = esp_timer_get_time();
+                    if (movingToDestStartUs < 0) {
+                        movingToDestStartUs = now_us;
+                    }
+                    const int64_t elapsed_us = now_us - movingToDestStartUs;
+                    float desired_velocity;
+                    if (elapsed_us < DEST_AFTER_LOAD_SPEED_TIME_US) {
+                        desired_velocity = VELOCITY_AFTER_LOAD;
+                    } else if (elapsed_us < DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US) {
+                        desired_velocity = VELOCITY_DEFAULT;
+                    } else {
+                        desired_velocity = VELOCITY_LOW;
+                    }
+                    Controller_SetDVelocity(desired_velocity);
+                    break;
+                }
                 case APPROACHING_LOAD:
                 case APPROACHING_DEST:
                     Controller_SetDVelocity(VELOCITY_LOW);
@@ -167,10 +196,8 @@ void Operate_Run(void)
                     Operate_SetState(ROBOT_ERROR);
                     return;
             }
-
             if (!Line_isLineDetected())
             {
-                ESP_LOGW(TAG, "Line unavailable; stopping in ERROR");
                 Operate_SetState(ROBOT_ERROR);
                 Output_stopOutput();
                 break;
@@ -219,8 +246,12 @@ void Operate_Run(void)
 
 static void ProcessMeasurement(void)
 {
-    uint16_t adc_raw;
-    if (WS_GetADC(&adc_raw) != ESP_OK || adc_raw <= LOAD_PRESENT_ADC_THRESHOLD) {
+    SamplingManager_t current_sample;
+    Sampling_getSample(&current_sample);
+    const int32_t adc_raw = current_sample.wsensor_adc;
+
+    // Invalid ADC samples (-1) also reset load confirmation.
+    if (adc_raw <= (int32_t)LOAD_PRESENT_ADC_THRESHOLD) {
         measurementStartUs = -1;
         return;
     }
@@ -235,8 +266,8 @@ static void ProcessMeasurement(void)
     }
 
     // Exactly 3000 belongs to the 1 kg range; only values above it mean 2 kg.
-    const float mass_kg = adc_raw > LOAD_2KG_ADC_THRESHOLD ? 2.0f : 1.0f;
-    const int16_t turn_deg = mass_kg == 1.0f ? 90 : -90;
+    const float mass_kg = adc_raw > (int32_t)LOAD_2KG_ADC_THRESHOLD ? 2.0f : 1.0f;
+    const int16_t turn_deg = mass_kg == 1.0f ? 60 : -60;
     const esp_err_t err = Line_setNextTurn(turn_deg);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Cannot set loading turn; staying stopped: %s", esp_err_to_name(err));
@@ -245,8 +276,8 @@ static void ProcessMeasurement(void)
 
     SetPayloadMassKg(mass_kg);
     Controller_Reset();
-    Line_SetRoute(MOVING_TO_DEST);
-    Controller_SetDVelocity(VELOCITY_DEFAULT);
+    Line_SetRoute(MOVE_TO_INTERSECTION);
+    Controller_SetDVelocity(VELOCITY_AFTER_LOAD);
     Operate_SetState(ROBOT_RUNNING);
     ESP_LOGI(TAG, "Load confirmed: ADC=%u mass=%.0f kg next_turn=%d deg",
              (unsigned int)adc_raw, (double)mass_kg, (int)turn_deg);

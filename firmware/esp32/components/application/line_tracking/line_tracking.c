@@ -11,10 +11,8 @@
 #define LINE_EPSILON      1e-6f
 #define LINE_LOST_FRAME_LIMIT 8
 
-#define BARCODE_LOAD  0
-#define BARCODE_DEST  1
-
 static Routine_t route = MOVING_TO_LOAD;
+static bool intersection_seen = false;
 static const char *TAG = "LINE_TRACKING";
 
 // Camera intrinsic parameters
@@ -37,6 +35,8 @@ Point_t tracking_point;
 #define TRACKING_POINT_X_MM 0.0f
 #define TRACKING_POINT_Y_MM 0.0f
 
+#define OFFSET_STOP 10.0f
+
 bool is_line_dectected = 0;
 static int lost_count = 0;
 static LineVectorMM_t line_vector_mm;
@@ -52,7 +52,7 @@ void Line_Init(void){
 
 void Line_Reset(void){
     line_vector_valid = false;
-    route = MOVING_TO_LOAD;
+    Line_SetRoute(MOVING_TO_LOAD);
     is_line_dectected = false;
     lost_count = 0; //Reset the lost line counter
 }
@@ -73,16 +73,20 @@ void Line_getError(Error_t *error){
     Point_t P1_pixel;
     Point_t  P0_mm;
     Point_t P1_mm;
-    const bool approaching = route == APPROACHING_LOAD || route == APPROACHING_DEST;
-    const esp_err_t camera_result = approaching
-        ? Camera_getMainFeaturesWithBarcodes()
+    // Refresh loading intersections continuously; main features report each
+    // intersection only once. DEST uses the primary vector's P1 instead.
+    const bool track_intersections =
+        route == MOVING_TO_LOAD || route == APPROACHING_LOAD ||
+        route == MOVE_TO_INTERSECTION;
+    const esp_err_t camera_result = track_intersections
+        ? Camera_getMainFeaturesWithIntersections()
         : Camera_getMainFeatures();
     if (camera_result != ESP_OK) {
         is_line_dectected = false;
         return;
     }
     Camera_getFeatures(&feature);
-    // Arrival must still be recognized when the barcode frame has no line.
+    // Loading arrival must still be recognized when the intersection has no line.
     updateRoute(&feature);
     if(feature.numVectors == 0){ //If lost the line
         if (lost_count < LINE_LOST_FRAME_LIMIT) {
@@ -120,6 +124,15 @@ void Line_getError(Error_t *error){
     };
     line_vector_valid = true;
 
+    if ((route == MOVING_TO_DEST || route == APPROACHING_DEST) &&
+        P1_mm.y_mm < (TRACKING_POINT_Y_MM - OFFSET_STOP)) {
+        ESP_LOGI(TAG, "DEST P1_y_mm=%.1f stop_y_mm=%.1f route=%d->%d",
+                 (double)P1_mm.y_mm,
+                 (double)(TRACKING_POINT_Y_MM - OFFSET_STOP),
+                 (int)route, (int)ARRIVED_AT_DEST);
+        Line_SetRoute(ARRIVED_AT_DEST);
+    }
+
     float delta_x = P1_mm.x_mm - P0_mm.x_mm;
     float delta_y = P1_mm.y_mm - P0_mm.y_mm;
 
@@ -154,55 +167,52 @@ Routine_t Line_GetRoute(void){
 
 void Line_SetRoute(Routine_t new_route){
     route = new_route;
+    intersection_seen = false;
 }
 
 static void updateRoute(const CamFeature_t *feature){
-    uint8_t target_code;
-    Routine_t approaching;
-    Routine_t arrived;
-
-    switch (route) {
-        case MOVING_TO_LOAD:
-        case APPROACHING_LOAD:
-            target_code = BARCODE_LOAD;
-            approaching = APPROACHING_LOAD;
-            arrived = ARRIVED_AT_LOAD;
-            break;
-        case MOVING_TO_DEST:
-        case APPROACHING_DEST:
-            target_code = BARCODE_DEST;
-            approaching = APPROACHING_DEST;
-            arrived = ARRIVED_AT_DEST;
-            break;
-        default:
-            // Arrival and loading stay latched until the operating logic advances.
+    if (route == MOVE_TO_INTERSECTION) {
+        if (feature->numIntersections > 0U) {
+            intersection_seen = true;
             return;
+        }
+        // An empty frame before reaching the intersection must not end this leg.
+        if (!intersection_seen) {
+            return;
+        }
+        Line_SetRoute(MOVING_TO_DEST);
     }
 
-    for (uint8_t i = 0; i < feature->numBarcodes; i++) {
-        if (feature->barcodes[i].m_code != target_code) {
-            continue;
-        }
+    if (route != MOVING_TO_LOAD && route != APPROACHING_LOAD) {
+        // DEST is checked after converting a valid primary vector to mm.
+        // Arrival and loading stay latched until the operating logic advances.
+        return;
+    }
 
-        Point_t barcode_pixel = {
-            .x_mm = feature->barcodes[i].m_x,
-            .y_mm = feature->barcodes[i].m_y
+    const float stop_y_mm = TRACKING_POINT_Y_MM - OFFSET_STOP;
+    for (uint8_t i = 0; i < feature->numIntersections; i++) {
+
+        Point_t marker_pixel = {
+            .x_mm = feature->intersections[i].m_x,
+            .y_mm = feature->intersections[i].m_y
         };
-        Point_t barcode_mm;
-        pixel2mm(&barcode_pixel, &barcode_mm);
-        if (!isfinite(barcode_mm.x_mm) || !isfinite(barcode_mm.y_mm)) {
+        Point_t marker_mm;
+        pixel2mm(&marker_pixel, &marker_mm);
+        if (!isfinite(marker_mm.x_mm) || !isfinite(marker_mm.y_mm)) {
             continue;
         }
 
         const Routine_t next_route =
-            barcode_mm.y_mm <= TRACKING_POINT_Y_MM ? arrived : approaching;
+            marker_mm.y_mm <= stop_y_mm ? ARRIVED_AT_LOAD : APPROACHING_LOAD;
         if (route != next_route) {
-            ESP_LOGI(TAG, "barcode=%u y_mm=%.1f route=%d",
-                     (unsigned int)target_code, (double)barcode_mm.y_mm,
-                     (int)next_route);
+            ESP_LOGI(TAG, "intersection=(%u,%u) y_mm=%.1f stop_y_mm=%.1f route=%d->%d",
+                     (unsigned int)marker_pixel.x_mm,
+                     (unsigned int)marker_pixel.y_mm,
+                     (double)marker_mm.y_mm, (double)stop_y_mm,
+                     (int)route, (int)next_route);
         }
         route = next_route;
-        if (route == arrived) {
+        if (route == ARRIVED_AT_LOAD) {
             return;
         }
     }

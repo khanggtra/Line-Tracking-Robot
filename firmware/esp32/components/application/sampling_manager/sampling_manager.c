@@ -1,22 +1,29 @@
 #include "sampling_manager.h"
 #include "line_tracking.h"
 #include "slaveunit_interface.h"
+#include "wsensor.h"
 
 #include "wifi_interface.h"
 #include "operate.h"
 
 #include <math.h>
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
 #define DEG_TO_RAD (M_PI / 180.0f)
 #define CAMERA_SAMPLE_MAX_AGE_US 500000LL
 
-SamplingManager_t sample;
+static const char *TAG = "SAMPLING";
+SamplingManager_t sample = {.wsensor_adc = -1};
 static portMUX_TYPE sample_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void Sampling_Init(void){
     Line_Init();
+    const esp_err_t err = WS_Init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Weight sensor initialization failed: %s", esp_err_to_name(err));
+    }
 }
 
 void Sampling_updateSample(void){
@@ -43,11 +50,14 @@ void Sampling_updateSample(void){
     }
     Slave_getFeedback(&slave_fb);
     float velocity = slave_fb.Fb_speed_meassured_rpm * M_PI * WHEEL_DIAMETER / (60 * MOTOR2WHEEL_RATIO);
+    uint16_t adc_raw;
+    const esp_err_t adc_err = WS_GetADC(&adc_raw);
 
     portENTER_CRITICAL(&sample_mux);
     sample.e2 = error.delta_x;
     sample.e3 = error.delta_angle;
     sample.velocity = velocity;
+    sample.wsensor_adc = adc_err == ESP_OK ? (int32_t)adc_raw : -1;
     sample.line_detected = line_detected;
     sample.line_vector = line_vector;
     sample.camera_sample_time_us = camera_sample_time_us;
@@ -84,6 +94,7 @@ esp_err_t Sampling_sendStatus(void){
     telemetry.line_vector = current_sample.line_vector;
     telemetry.line_vector.valid = camera_sample_fresh && telemetry.line_vector.valid;
     telemetry.payload_mass_kg = Operate_GetPayloadMassKg();
+    telemetry.wsensor_adc = current_sample.wsensor_adc;
     return WIFI_UpdateTelemetry(&telemetry);
 }
 

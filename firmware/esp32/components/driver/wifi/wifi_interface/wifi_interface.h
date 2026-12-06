@@ -33,6 +33,7 @@ typedef struct
 {
     float velocity_mps;
     float payload_mass_kg;
+    int32_t wsensor_adc; // Raw ADC (0..4095); -1 if unavailable.
     float line_error_mm;
 
     bool line_detected;

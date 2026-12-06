@@ -4,6 +4,7 @@ idf_component_register(
         "line_tracking/line_tracking.c"
         "sampling_manager/sampling_manager.c"
         "controller/controller.c"
+        "controller/velocity_ramp.c"
         "output/output.c"
         "operate/operate.c"
     INCLUDE_DIRS
@@ -17,5 +18,6 @@ idf_component_register(
 
     REQUIRES
         freertos
+        esp_timer
         driver
 )
