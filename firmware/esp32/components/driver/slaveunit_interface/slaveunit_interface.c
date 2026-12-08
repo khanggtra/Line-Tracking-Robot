@@ -57,11 +57,13 @@ void Slave_ready2Com(void){
         Cmd_data.Cmd_speed_reference_rpm != previous_speed ||
         Cmd_data.Cmd_angle_reference_ddeg != previous_angle ||
         now_us - last_log_us >= 1000000LL) {
-        ESP_LOGI(TAG, "frame=%lu RX=%02X %02X %02X %02X %02X button=%u TX_ack=%u speed_ref=%u angle_ref=%d ddeg",
+        ESP_LOGI(TAG, "frame=%lu RX=%02X %02X %02X %02X %02X speed_fb_rpm=%d displacement_fb_mm=%u button=%u TX_ack=%u speed_ref=%u angle_ref=%d ddeg",
                  (unsigned long)frame_count,
                  (unsigned int)RX_buffer[0], (unsigned int)RX_buffer[1],
                  (unsigned int)RX_buffer[2], (unsigned int)RX_buffer[3],
                  (unsigned int)RX_buffer[4],
+                 (int)Fb_data.Fb_speed_meassured_rpm,
+                 (unsigned int)Fb_data.Fb_displacement_meassured_mm,
                  (unsigned int)Fb_data.Fb_button_pressed,
                  (unsigned int)Cmd_data.Cmd_state_updated,
                  (unsigned int)Cmd_data.Cmd_speed_reference_rpm,

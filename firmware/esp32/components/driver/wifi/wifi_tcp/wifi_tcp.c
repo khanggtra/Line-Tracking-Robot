@@ -250,6 +250,8 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         sizeof(tx_buffer),
         "{\"type\":\"telemetry\","
         "\"velocity_mps\":%.3f,"
+        "\"motor_speed_rpm\":%d,"
+        "\"displacement_mm\":%u,"
         "\"payload_mass_kg\":%.3f,"
         "\"wsensor_adc\":%d,"
         "\"line_error_mm\":%.3f,"
@@ -258,6 +260,8 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "\"x0\":%.3f,\"y0\":%.3f,\"x1\":%.3f,\"y1\":%.3f,\"index\":%u},"
         "\"state\":\"%s\"}\n",
         (double)data.velocity_mps,
+        (int)data.motor_speed_rpm,
+        (unsigned int)data.displacement_mm,
         (double)data.payload_mass_kg,
         (int)data.wsensor_adc,
         (double)data.line_error_mm,

@@ -18,6 +18,13 @@ static const char *TAG = "SAMPLING";
 SamplingManager_t sample = {.wsensor_adc = -1};
 static portMUX_TYPE sample_mux = portMUX_INITIALIZER_UNLOCKED;
 
+static float MotorRpmToMps(int16_t motor_rpm)
+{
+    const float wheel_circumference_m = (float)M_PI * WHEEL_DIAMETER / 1000.0f;
+    return (float)motor_rpm * wheel_circumference_m /
+           (60.0f * MOTOR2WHEEL_RATIO);
+}
+
 void Sampling_Init(void){
     Line_Init();
     const esp_err_t err = WS_Init();
@@ -49,7 +56,7 @@ void Sampling_updateSample(void){
         line_vector.index = vector_mm.index;
     }
     Slave_getFeedback(&slave_fb);
-    float velocity = slave_fb.Fb_speed_meassured_rpm * M_PI * WHEEL_DIAMETER / (60 * MOTOR2WHEEL_RATIO);
+    const float velocity = MotorRpmToMps(slave_fb.Fb_speed_meassured_rpm);
     uint16_t adc_raw;
     const esp_err_t adc_err = WS_GetADC(&adc_raw);
 
@@ -78,10 +85,9 @@ esp_err_t Sampling_sendStatus(void){
     Slave_getFeedback(&feedback);
 
     WIFI_Telemetry_t telemetry = {0};
-    telemetry.velocity_mps =
-        (float)feedback.Fb_speed_meassured_rpm *
-        ((float)M_PI * WHEEL_DIAMETER) /
-        (60.0f * RATIO * 1000.0f);
+    telemetry.velocity_mps = MotorRpmToMps(feedback.Fb_speed_meassured_rpm);
+    telemetry.motor_speed_rpm = feedback.Fb_speed_meassured_rpm;
+    telemetry.displacement_mm = feedback.Fb_displacement_meassured_mm;
     telemetry.state = (WIFI_RobotState_t)Operate_GetState();
     telemetry.line_error_mm = current_sample.e2;
     const int64_t camera_sample_age_us =

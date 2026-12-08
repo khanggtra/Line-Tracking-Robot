@@ -6,18 +6,21 @@
 
 Control_t control_signal;
 
+// Gains use lateral error in meters and heading error in radians.
+#define LYAPUNOV_CONTROLLER_K2 100.0f
+#define LYAPUNOV_CONTROLLER_K3 5.0f
+
 static const float desired_omega_radps = 0.0f;
 
 // DA2.xlsx measures radii down to 197.25895 mm; round up into that range.
-static const float minimum_turning_radius_mm = 100.0f;
+#define MINIMUM_TURNING_RADIUS_MM 100.0f
 // appro2.m fits the steering-to-servo model over [-30, 30] degrees.
-static const float steering_calibration_limit_deg = 60.0f;
+#define STEERING_LIMIT_DEG 60.0f
 // Match the mechanical limits enforced by STM32's rcservo_driver.h.
-static const float servo_angle_limit_deg = 40.0f;
+#define SERVO_ANGLE_LIMIT_DEG 40.0f
 
 void Controller_Init(void){
     Controller_Reset();
-    Controller_SetDVelocity(VELOCITY_DEFAULT);
 }
 static float omg2deg(float velocity_mmps, float omega);
 
@@ -59,10 +62,10 @@ Control_t Controller_update(void){
         Controller_Reset();
         return control_signal;
     }
-    if (angle_deg < -servo_angle_limit_deg) {
-        angle_deg = -servo_angle_limit_deg;
-    } else if (angle_deg > servo_angle_limit_deg) {
-        angle_deg = servo_angle_limit_deg;
+    if (angle_deg < -SERVO_ANGLE_LIMIT_DEG) {
+        angle_deg = -SERVO_ANGLE_LIMIT_DEG;
+    } else if (angle_deg > SERVO_ANGLE_LIMIT_DEG) {
+        angle_deg = SERVO_ANGLE_LIMIT_DEG;
     }
 
     control_signal.v_c_rpm = (uint16_t)(motor_rpm + 0.5f);
@@ -85,8 +88,8 @@ static float R2steering(float R)
     float abs_R = fabsf(R);
 
     // Saturate tight turns before evaluating the reciprocal-radius polynomial.
-    if (abs_R < minimum_turning_radius_mm) {
-        abs_R = minimum_turning_radius_mm;
+    if (abs_R < MINIMUM_TURNING_RADIUS_MM) {
+        abs_R = MINIMUM_TURNING_RADIUS_MM;
     }
 
     float u = 1000.0f / abs_R;
@@ -100,10 +103,10 @@ static float R2steering(float R)
 }
 static float steering2degrees(float angle_steering)
 {
-    if (angle_steering < -steering_calibration_limit_deg) {
-        angle_steering = -steering_calibration_limit_deg;
-    } else if (angle_steering > steering_calibration_limit_deg) {
-        angle_steering = steering_calibration_limit_deg;
+    if (angle_steering < -STEERING_LIMIT_DEG) {
+        angle_steering = -STEERING_LIMIT_DEG;
+    } else if (angle_steering > STEERING_LIMIT_DEG) {
+        angle_steering = STEERING_LIMIT_DEG;
     }
 
     float z = (angle_steering - -0.4202406695f) / 29.4178734135f;

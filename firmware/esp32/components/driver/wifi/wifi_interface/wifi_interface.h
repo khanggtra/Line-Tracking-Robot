@@ -32,6 +32,8 @@ typedef struct
 typedef struct
 {
     float velocity_mps;
+    int16_t motor_speed_rpm; // Raw measured RPM returned by STM32 over SPI.
+    uint16_t displacement_mm; // Raw measured displacement returned by STM32.
     float payload_mass_kg;
     int32_t wsensor_adc; // Raw ADC (0..4095); -1 if unavailable.
     float line_error_mm;

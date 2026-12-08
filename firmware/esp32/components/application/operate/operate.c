@@ -14,9 +14,15 @@
 #define LOAD_PRESENT_ADC_THRESHOLD 800U
 #define LOAD_2KG_ADC_THRESHOLD     2440
 #define LOAD_CONFIRM_TIME_US      5000000LL
-#define LOAD_DEFAULT_SPEED_TIME_US 2100000LL
-#define DEST_AFTER_LOAD_SPEED_TIME_US 2000000LL
-#define DEST_DEFAULT_SPEED_TIME_US    3000000LL
+
+#define LOAD_DEFAULT_SPEED_TIME_US 1700000LL
+#define DEST_AFTER_LOAD_SPEED_TIME_US 6000000LL
+#define DEST_DEFAULT_SPEED_TIME_US    1500000LL
+
+#define VELOCITY_DEFAULT 1.0f
+#define VELOCITY_AFTER_LOAD 0.6f
+#define VELOCITY_AFTER_INTERSECTION 0.8f
+#define VELOCITY_LOW 0.4f
 
 static const char *TAG = "OPERATE";
 static portMUX_TYPE robotStateMux = portMUX_INITIALIZER_UNLOCKED;
@@ -157,7 +163,9 @@ void Operate_Run(void)
                     Output_stopOutput();
                     Operate_SetState(ROBOT_DONE);
                     return;
-                case MOVING_TO_LOAD: {
+                case MOVING_TO_LOAD:
+                case APPROACHING_LOAD: {
+                    // Seeing LOAD must not bypass the timed DEFAULT phase.
                     const int64_t now_us = esp_timer_get_time();
                     if (movingToLoadStartUs < 0) {
                         movingToLoadStartUs = now_us;
@@ -187,7 +195,6 @@ void Operate_Run(void)
                     Controller_SetDVelocity(desired_velocity);
                     break;
                 }
-                case APPROACHING_LOAD:
                 case APPROACHING_DEST:
                     Controller_SetDVelocity(VELOCITY_LOW);
                     break;
@@ -233,7 +240,7 @@ void Operate_Run(void)
             break;
         case ROBOT_MEASURING:
             Output_stopOutput();
-            ProcessMeasurement();
+            Measuring();
             break;
         case ROBOT_PAUSED:
             Output_stopOutput();
@@ -244,7 +251,7 @@ void Operate_Run(void)
     }
 }
 
-static void ProcessMeasurement(void)
+static void Measuring(void)
 {
     SamplingManager_t current_sample;
     Sampling_getSample(&current_sample);

@@ -73,6 +73,7 @@ void Line_getError(Error_t *error){
     Point_t P1_pixel;
     Point_t  P0_mm;
     Point_t P1_mm;
+    const Routine_t route_at_sample = route;
     // Refresh loading intersections continuously; main features report each
     // intersection only once. DEST uses the primary vector's P1 instead.
     const bool track_intersections =
@@ -124,7 +125,8 @@ void Line_getError(Error_t *error){
     };
     line_vector_valid = true;
 
-    if ((route == MOVING_TO_DEST || route == APPROACHING_DEST) &&
+    // Complete DEST only from a sample captured after entering MOVING_TO_DEST.
+    if (route_at_sample == MOVING_TO_DEST && route == MOVING_TO_DEST &&
         P1_mm.y_mm < (TRACKING_POINT_Y_MM - OFFSET_STOP)) {
         ESP_LOGI(TAG, "DEST P1_y_mm=%.1f stop_y_mm=%.1f route=%d->%d",
                  (double)P1_mm.y_mm,

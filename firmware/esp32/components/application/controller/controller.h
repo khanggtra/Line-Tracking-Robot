@@ -2,15 +2,6 @@
 #define CONTROLLER_H
 #include <stdint.h>
 
-// Gains use lateral error in meters and heading error in radians.
-#define LYAPUNOV_CONTROLLER_K2 135.0f
-#define LYAPUNOV_CONTROLLER_K3 10.0f
-
-#define VELOCITY_DEFAULT 0.8f
-#define VELOCITY_AFTER_LOAD 0.5f
-#define VELOCITY_AFTER_INTERSECTION 0.8f
-#define VELOCITY_LOW 0.45f
-
 typedef struct{
     uint16_t v_c_rpm;
     int16_t angle_c_ddegrees; // Servo reference in tenths of a degree.
