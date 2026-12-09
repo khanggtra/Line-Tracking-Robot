@@ -5,13 +5,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "nvs_flash.h"
-
-static const char *TAG = "WIFI_CORE";
 
 static bool wifi_initialized = false;
 
@@ -21,7 +18,6 @@ esp_err_t WIFI_CoreInit(void)
 
     if (strcmp(WIFI_AP_PASSWORD, "SET_A_SECURE_PASSWORD") == 0)
     {
-        ESP_LOGE(TAG, "Configure WIFI_AP_PASSWORD before starting the access point");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -37,7 +33,6 @@ esp_err_t WIFI_CoreInit(void)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "NVS initialization failed");
         return err;
     }
 
@@ -62,7 +57,6 @@ esp_err_t WIFI_CoreInit(void)
 
     if (ap_netif == NULL)
     {
-        ESP_LOGE(TAG, "Failed to create AP interface");
         return ESP_FAIL;
     }
 
@@ -117,10 +111,6 @@ esp_err_t WIFI_CoreInit(void)
     }
 
     wifi_initialized = true;
-
-    ESP_LOGI(TAG, "Wi-Fi Access Point started");
-    ESP_LOGI(TAG, "SSID: %s", WIFI_AP_SSID);
-    ESP_LOGI(TAG, "IP: %s", WIFI_AP_IP);
 
     return ESP_OK;
 }

@@ -1,0 +1,405 @@
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "operate.h"
+#include "operate_config.h"
+#include "sampling_manager.h"
+#include "telemetry.h"
+#include "wifi_interface.h"
+#include "line_tracking.h"
+#include "controller.h"
+#include "velocity_ramp.h"
+#include "output.h"
+#include "slaveunit_interface.h"
+#include "wsensor.h"
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "FAIL line %d: %s (state=%d phase=%d time=%lld)\n", \
+            __LINE__, #condition, Operate_GetState(), Operate_GetRoutePhase(), \
+            (long long)now_us); exit(1); \
+} } while (0)
+
+static int64_t now_us;
+static int32_t adc_raw;
+static CamFeature_t camera_frame;
+static esp_err_t camera_result;
+static esp_err_t turn_result;
+static int16_t next_turn;
+static unsigned int turn_calls;
+static bool start_requested;
+static bool reset_requested;
+static bool manual_requested;
+static bool connected;
+static FeedbackData_t feedback;
+static CommandData_t command;
+static WIFI_Telemetry_t telemetry;
+
+int64_t esp_timer_get_time(void) { return now_us; }
+void Camera_Init(void) {}
+esp_err_t Camera_getMainFeatures(void) { return camera_result; }
+esp_err_t Camera_getMainFeaturesWithIntersections(void) { return camera_result; }
+void Camera_getFeatures(CamFeature_t *output) { *output = camera_frame; }
+esp_err_t Camera_setDefaultTurn(int16_t angle) { (void)angle; return ESP_OK; }
+esp_err_t Camera_setNextTurn(int16_t angle) {
+    next_turn = angle;
+    turn_calls++;
+    return turn_result;
+}
+esp_err_t Slave_Init(void) { return ESP_OK; }
+void Slave_getFeedback(FeedbackData_t *output) { *output = feedback; }
+esp_err_t Slave_Exchange(const CommandData_t *input) { command = *input; return ESP_OK; }
+esp_err_t WS_Init(void) { return ESP_OK; }
+esp_err_t WS_GetADC(uint16_t *adc) {
+    if (adc_raw < 0) return ESP_FAIL;
+    *adc = (uint16_t)adc_raw;
+    return ESP_OK;
+}
+bool WIFI_TakeStartRequest(void) {
+    const bool pending = start_requested;
+    start_requested = false;
+    return pending;
+}
+bool WIFI_TakeResetRequest(void) {
+    const bool pending = reset_requested;
+    reset_requested = false;
+    return pending;
+}
+bool WIFI_GetManualCommand(WIFI_ManualCommand_t *output) {
+    if (!manual_requested) return false;
+    manual_requested = false;
+    *output = (WIFI_ManualCommand_t){.velocity_mps = 0.25f, .angle_ddegrees = 10};
+    return true;
+}
+bool WIFI_IsClientConnected(void) { return connected; }
+esp_err_t WIFI_UpdateTelemetry(const WIFI_Telemetry_t *input) {
+    telemetry = *input;
+    return ESP_OK;
+}
+
+static void Frame(int intersection_y, bool has_vector, uint8_t p1_y)
+{
+    camera_frame = (CamFeature_t){0};
+    camera_frame.numVectors = has_vector ? 1U : 0U;
+    camera_frame.vectors[0] = (Vector_t){
+        .m_x0 = 39, .m_y0 = 50, .m_x1 = 39, .m_y1 = p1_y, .m_index = 7
+    };
+    if (intersection_y >= 0) {
+        camera_frame.numIntersections = 1;
+        camera_frame.intersections[0] = (Intersection_t){
+            .m_x = 39, .m_y = (uint8_t)intersection_y, .m_n = 3
+        };
+    }
+}
+
+static void Initialize(void)
+{
+    now_us = 1000000;
+    adc_raw = 0;
+    camera_result = ESP_OK;
+    turn_result = ESP_OK;
+    next_turn = 0;
+    turn_calls = 0;
+    start_requested = reset_requested = manual_requested = false;
+    connected = true;
+    feedback = (FeedbackData_t){0};
+    command = (CommandData_t){0};
+    Frame(-1, true, 0);
+    Sampling_Init();
+    Operate_Init();
+    Output_Init();
+}
+
+static void CycleAt(int64_t time_us)
+{
+    now_us = time_us;
+    Sampling_updateSample(Operate_GetRoutePhase() != ROUTE_TO_DEST);
+    Operate_Run();
+    Output_runOutput();
+}
+
+static void Tick(void) { CycleAt(now_us + 20000); }
+static void Ticks(unsigned int count) { while (count--) Tick(); }
+static void Stopped(RobotState_t state)
+{
+    CHECK(Operate_GetState() == state);
+    CHECK(command.Cmd_speed_reference_rpm == 0);
+    CHECK(command.Cmd_angle_reference_ddeg == 0);
+}
+static void Velocity(float expected)
+{
+    CHECK(fabsf(VelocityRamp_GetVelocity() - expected) < 0.00001f);
+    if (expected > 0.0f) CHECK(command.Cmd_speed_reference_rpm > 0);
+}
+
+static void ReachLoad(void)
+{
+    Initialize();
+    start_requested = true;
+    Tick();
+    Frame(32, false, 0);
+    Tick();
+    Stopped(ROBOT_MEASURING);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+}
+
+static void ConfirmLoad(int32_t adc)
+{
+    adc_raw = adc;
+    Tick();
+    CycleAt(now_us + LOAD_CONFIRM_TIME_US - 1);
+    Stopped(ROBOT_MEASURING);
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    CHECK(turn_calls == 0);
+}
+
+static void ReachTurning(int32_t adc)
+{
+    ReachLoad();
+    ConfirmLoad(adc);
+    Frame(32, true, 31);
+    Ticks(4);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    Frame(-1, true, 31);
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
+    CHECK(turn_calls == 1);
+    Ticks(5);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    Frame(10, true, 31);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+}
+
+static void ReachDestination(void)
+{
+    ReachTurning(2000);
+    Frame(-1, true, 0);
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+}
+
+static void TestInactiveModes(void)
+{
+    Initialize();
+    Frame(32, true, 31);
+    Ticks(10);
+    Stopped(ROBOT_IDLE);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    manual_requested = true;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_MANUAL);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    CHECK(command.Cmd_speed_reference_rpm > 0);
+    Operate_SetState(ROBOT_PAUSED);
+    Ticks(5);
+    Stopped(ROBOT_PAUSED);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    puts("PASS: sampling in IDLE, MANUAL and PAUSED never advances the mission");
+}
+
+static void TestLoadSpeedAndArrival(void)
+{
+    Initialize();
+    Frame(10, true, 31);
+    Tick();
+    start_requested = true;
+    Tick();
+    const int64_t start = now_us;
+    CycleAt(start + 200000);
+    Velocity(0.25f);
+    CycleAt(start + 1000000);
+    Velocity(VELOCITY_DEFAULT);
+    start_requested = true;
+    Tick();
+    Velocity(VELOCITY_DEFAULT);
+    CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US - 1);
+    Velocity(VELOCITY_DEFAULT);
+    CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US);
+    Velocity(VELOCITY_LOW);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    Frame(32, false, 31);
+    Tick();
+    Stopped(ROBOT_MEASURING);
+    puts("PASS: visible LOAD does not override its speed schedule; repeated START preserves the ramp; arrival stops without a vector");
+}
+
+static void TestMeasurementAndTurns(void)
+{
+    const int32_t values[] = {2000, LOAD_2KG_ADC_THRESHOLD, LOAD_2KG_ADC_THRESHOLD + 1};
+    for (unsigned int i = 0; i < sizeof(values)/sizeof(values[0]); i++) {
+        ReachTurning(values[i]);
+        const bool heavy = values[i] > LOAD_2KG_ADC_THRESHOLD;
+        CHECK(next_turn == (heavy ? -60 : 60));
+        CHECK(Operate_GetPayloadMassKg() == (heavy ? 2.0f : 1.0f));
+        CHECK(turn_calls == 1);
+        Frame(-1, true, 31);
+        Ticks(INTERSECTION_CLEAR_FRAMES);
+        CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
+        CHECK(Operate_GetState() == ROBOT_RUNNING);
+        Tick();
+        Stopped(ROBOT_DONE);
+        Frame(-1, true, 0);
+        Tick();
+        Stopped(ROBOT_DONE);
+    }
+    ReachLoad();
+    adc_raw = 2000;
+    Tick();
+    CycleAt(now_us + LOAD_CONFIRM_TIME_US - 20000);
+    adc_raw = -1;
+    Tick();
+    adc_raw = 2000;
+    Tick();
+    Stopped(ROBOT_MEASURING);
+    CycleAt(now_us + LOAD_CONFIRM_TIME_US - 1);
+    Stopped(ROBOT_MEASURING);
+    CHECK(turn_calls == 0);
+    puts("PASS: continuous measurement and ADC boundary select the correct next turn; DONE only follows a later TO_DEST sample");
+}
+
+static void TestIntersectionClearance(void)
+{
+    ReachLoad();
+    ConfirmLoad(2000);
+    Frame(-1, true, 0);
+    Ticks(INTERSECTION_CLEAR_FRAMES - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    Frame(32, true, 0);
+    Tick();
+    Frame(-1, true, 0);
+    Ticks(INTERSECTION_CLEAR_FRAMES - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
+    Frame(10, true, 0);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Frame(-1, false, 31);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Frame(-1, true, 0);
+    Ticks(INTERSECTION_CLEAR_FRAMES - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
+    puts("PASS: transient missing intersections and absent vectors cannot skip leaving/turning phases");
+}
+
+static void TestDestinationSpeedAndStop(void)
+{
+    ReachDestination();
+    const int64_t entered = now_us;
+    CycleAt(entered + 1000000);
+    Velocity(VELOCITY_AFTER_LOAD);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US - 1);
+    Velocity(VELOCITY_AFTER_LOAD);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US);
+    Velocity(VELOCITY_AFTER_LOAD);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + 1000000);
+    Velocity(VELOCITY_DEFAULT);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US);
+    Velocity(VELOCITY_LOW);
+    Frame(-1, true, 30);
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    Frame(-1, true, 31);
+    Tick();
+    Stopped(ROBOT_DONE);
+    start_requested = true;
+    Frame(-1, true, 0);
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    CHECK(Operate_GetPayloadMassKg() == 0.0f);
+    reset_requested = start_requested = manual_requested = true;
+    Tick();
+    Stopped(ROBOT_IDLE);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    CHECK(!reset_requested && !start_requested && !manual_requested);
+    Tick();
+    Stopped(ROBOT_IDLE);
+    puts("PASS: destination speed boundaries, converted P1 stop, new mission and reset remain correct");
+}
+
+static void TestErrorsAndTelemetry(void)
+{
+    ReachLoad();
+    ConfirmLoad(2000);
+    turn_result = ESP_FAIL;
+    Frame(-1, true, 0);
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    Stopped(ROBOT_ERROR);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    ReachDestination();
+    camera_result = ESP_FAIL;
+    Frame(-1, true, 31);
+    Tick();
+    Stopped(ROBOT_ERROR);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
+    Initialize();
+    feedback.Fb_speed_meassured_rpm = 600;
+    feedback.Fb_displacement_meassured_mm = 1234;
+    adc_raw = 2000;
+    Frame(10, true, 0);
+    Tick();
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(fabsf(telemetry.velocity_mps - 0.5012268f) < 0.00001f);
+    CHECK(telemetry.motor_speed_rpm == 600 && telemetry.displacement_mm == 1234);
+    CHECK(telemetry.line_detected && telemetry.line_vector.valid);
+    CHECK(telemetry.line_vector.index == 7 && telemetry.wsensor_adc == 2000);
+    puts("PASS: turn/camera errors stop safely; Wi-Fi velocity, ADC and vector telemetry survive the refactor");
+}
+
+static void TestSnapshotTelemetry(void)
+{
+    Initialize();
+    feedback = (FeedbackData_t){
+        .Fb_speed_meassured_rpm = 600,
+        .Fb_displacement_meassured_mm = 4321,
+        .Fb_button_pressed = 1
+    };
+    adc_raw = 2000;
+    Sampling_updateSample(true);
+
+    // Live feedback changes must not mix with an already published sample.
+    feedback.Fb_speed_meassured_rpm = -600;
+    feedback.Fb_displacement_meassured_mm = 1234;
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(telemetry.motor_speed_rpm == 600 && telemetry.displacement_mm == 4321);
+    CHECK(fabsf(telemetry.velocity_mps - 0.5012268f) < 0.00001f);
+
+    now_us += 500001;
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(!telemetry.line_detected && !telemetry.line_vector.valid);
+
+    adc_raw = -1;
+    Sampling_updateSample(false);
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(telemetry.motor_speed_rpm == -600 && telemetry.displacement_mm == 1234);
+    CHECK(fabsf(telemetry.velocity_mps + 0.5012268f) < 0.00001f);
+    CHECK(telemetry.wsensor_adc == -1 && telemetry.line_vector.valid);
+
+    feedback.Fb_speed_meassured_rpm = 0;
+    Sampling_updateSample(false);
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(telemetry.velocity_mps == 0.0f);
+    puts("PASS: telemetry uses one sensor snapshot, expires old camera frames and preserves signed velocity");
+}
+
+int main(void)
+{
+    TestInactiveModes();
+    TestLoadSpeedAndArrival();
+    TestMeasurementAndTurns();
+    TestIntersectionClearance();
+    TestDestinationSpeedAndStop();
+    TestErrorsAndTelemetry();
+    TestSnapshotTelemetry();
+    puts("All mission integration tests passed.");
+    return 0;
+}

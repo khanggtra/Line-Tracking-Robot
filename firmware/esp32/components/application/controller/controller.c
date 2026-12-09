@@ -1,10 +1,10 @@
 #include "controller.h"
-#include "sampling_manager.h"
+#include "robot_model.h"
 #include "velocity_ramp.h"
 
 #include <math.h>
 
-Control_t control_signal;
+static Control_t control_signal;
 
 // Gains use lateral error in meters and heading error in radians.
 #define LYAPUNOV_CONTROLLER_K2 100.0f
@@ -24,24 +24,19 @@ void Controller_Init(void){
 }
 static float omg2deg(float velocity_mmps, float omega);
 
-Control_t Controller_update(void){
-    SamplingManager_t sample;
-    Sampling_getSample(&sample);
-
-    if (!isfinite(sample.e2) || !isfinite(sample.e3)) {
+Control_t Controller_update(float lateral_error_mm, float heading_error_rad){
+    if (!isfinite(lateral_error_mm) || !isfinite(heading_error_rad)) {
         Controller_Reset();
         return control_signal;
     }
     const float desired_velocity_mps = VelocityRamp_GetVelocity();
     // Sampling publishes lateral error in mm; the controller uses SI units.
-    const float lateral_error_m = sample.e2 / 1000.0f;
-    float v_c_mps = desired_velocity_mps * cosf(sample.e3);
+    const float lateral_error_m = lateral_error_mm / 1000.0f;
+    float v_c_mps = desired_velocity_mps * cosf(heading_error_rad);
     float omega_c = desired_omega_radps
                   + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * lateral_error_m
-                  + LYAPUNOV_CONTROLLER_K3 * sinf(sample.e3);
-    float wheel_diameter_m = WHEEL_DIAMETER / 1000.0f;
-    float motor_rpm = v_c_mps * 60.0f * MOTOR2WHEEL_RATIO /
-                      (M_PI * wheel_diameter_m);
+                  + LYAPUNOV_CONTROLLER_K3 * sinf(heading_error_rad);
+    float motor_rpm = Robot_MpsToMotorRpm(v_c_mps);
 
     // The unsigned speed reference cannot represent reverse motion.
     if (!isfinite(motor_rpm) || !isfinite(omega_c)) {

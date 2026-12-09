@@ -58,14 +58,9 @@ esp_err_t WIFI_Init(void);
 /* Telemetry interface */
 esp_err_t WIFI_UpdateTelemetry(const WIFI_Telemetry_t *data);
 
-/* Command event interface */
-bool WIFI_IsStartRequested(void);
-
-void WIFI_ClearStartRequest(void);
-
-/* Reset command event interface */
-bool WIFI_IsResetRequested(void);
-void WIFI_ClearResetRequest(void);
+/* Read and clear each pending command event atomically. */
+bool WIFI_TakeStartRequest(void);
+bool WIFI_TakeResetRequest(void);
 
 /* Manual control command interface */
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command);

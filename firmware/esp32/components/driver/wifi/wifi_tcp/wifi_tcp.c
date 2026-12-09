@@ -8,7 +8,6 @@
 #include <math.h>
 #include <ctype.h>
 
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -21,8 +20,6 @@
 #define TCP_TX_BUFFER_SIZE        512
 #define TCP_PORT                  WIFI_TCP_PORT
 #define TCP_TELEMETRY_PERIOD_MS   WIFI_TELEMETRY_PERIOD_MS
-
-static const char *TAG = "WIFI_TCP";
 
 static portMUX_TYPE tcp_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -147,7 +144,6 @@ static void tcp_process_command(const char *command)
     if (!tcp_get_json_string(command, "cmd", command_name,
                              sizeof(command_name)))
     {
-        ESP_LOGW(TAG, "Invalid command");
         return;
     }
 
@@ -157,7 +153,6 @@ static void tcp_process_command(const char *command)
         start_requested = true;
         portEXIT_CRITICAL(&tcp_mux);
 
-        ESP_LOGI(TAG, "START command received");
     }
     else if (strcmp(command_name, "RESET") == 0)
     {
@@ -165,7 +160,6 @@ static void tcp_process_command(const char *command)
         reset_requested = true;
         portEXIT_CRITICAL(&tcp_mux);
 
-        ESP_LOGI(TAG, "RESET command received");
     }
     else if (strcmp(command_name, "MANUAL") == 0)
     {
@@ -179,7 +173,7 @@ static void tcp_process_command(const char *command)
             angle < -90.0 ||
             angle > 90.0)
         {
-            ESP_LOGW(TAG, "Invalid MANUAL command values");
+            return;
         }
         else
         {
@@ -194,14 +188,7 @@ static void tcp_process_command(const char *command)
             manual_command_pending = true;
             portEXIT_CRITICAL(&tcp_mux);
 
-            ESP_LOGI(TAG, "MANUAL command received: speed=%d mm/s angle=%d ddeg",
-                     (int)(velocity * 1000.0 + 0.5),
-                     (int)new_command.angle_ddegrees);
         }
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Unknown command");
     }
 }
 
@@ -284,7 +271,6 @@ static esp_err_t tcp_send_telemetry(int client_socket)
 
     if (sent != length)
     {
-        ESP_LOGW(TAG, "TCP telemetry send failed");
         return ESP_FAIL;
     }
 
@@ -314,8 +300,6 @@ static void tcp_handle_client(int client_socket)
     portENTER_CRITICAL(&tcp_mux);
     client_connected = true;
     portEXIT_CRITICAL(&tcp_mux);
-
-    ESP_LOGI(TAG, "TCP client connected");
 
     TickType_t last_telemetry_time = xTaskGetTickCount();
 
@@ -353,14 +337,12 @@ static void tcp_handle_client(int client_socket)
                 }
                 else
                 {
-                    ESP_LOGW(TAG, "Command too long");
                     command_length = 0;
                 }
             }
         }
         else if (received == 0)
         {
-            ESP_LOGI(TAG, "TCP client disconnected");
             break;
         }
 
@@ -395,7 +377,6 @@ static void tcp_server_task(void *arg)
 
     if (server_socket < 0)
     {
-        ESP_LOGE(TAG, "Failed to create TCP socket");
         vTaskDelete(NULL);
         return;
     }
@@ -420,7 +401,6 @@ static void tcp_server_task(void *arg)
             sizeof(server_address)
         ) != 0)
     {
-        ESP_LOGE(TAG, "TCP bind failed");
         close(server_socket);
         vTaskDelete(NULL);
         return;
@@ -428,13 +408,10 @@ static void tcp_server_task(void *arg)
 
     if (listen(server_socket, 1) != 0)
     {
-        ESP_LOGE(TAG, "TCP listen failed");
         close(server_socket);
         vTaskDelete(NULL);
         return;
     }
-
-    ESP_LOGI(TAG, "TCP server listening on port %d", TCP_PORT);
 
     while (1)
     {
@@ -449,7 +426,6 @@ static void tcp_server_task(void *arg)
 
         if (client_socket < 0)
         {
-            ESP_LOGW(TAG, "TCP accept failed");
             continue;
         }
 
@@ -470,7 +446,6 @@ esp_err_t WIFI_TCP_Start(void)
 
     if (result != pdPASS)
     {
-        ESP_LOGE(TAG, "Failed to create TCP server task");
         return ESP_FAIL;
     }
 
@@ -491,40 +466,28 @@ esp_err_t WIFI_TCP_UpdateTelemetry(const WIFI_Telemetry_t *data)
     return ESP_OK;
 }
 
-bool WIFI_TCP_IsStartRequested(void)
+bool WIFI_TCP_TakeStartRequest(void)
 {
     bool requested;
 
     portENTER_CRITICAL(&tcp_mux);
     requested = start_requested;
+    start_requested = false;
     portEXIT_CRITICAL(&tcp_mux);
 
     return requested;
 }
 
-void WIFI_TCP_ClearStartRequest(void)
-{
-    portENTER_CRITICAL(&tcp_mux);
-    start_requested = false;
-    portEXIT_CRITICAL(&tcp_mux);
-}
-
-bool WIFI_TCP_IsResetRequested(void)
+bool WIFI_TCP_TakeResetRequest(void)
 {
     bool requested;
 
     portENTER_CRITICAL(&tcp_mux);
     requested = reset_requested;
+    reset_requested = false;
     portEXIT_CRITICAL(&tcp_mux);
 
     return requested;
-}
-
-void WIFI_TCP_ClearResetRequest(void)
-{
-    portENTER_CRITICAL(&tcp_mux);
-    reset_requested = false;
-    portEXIT_CRITICAL(&tcp_mux);
 }
 
 bool WIFI_TCP_GetManualCommand(WIFI_ManualCommand_t *command)

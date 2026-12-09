@@ -5,6 +5,9 @@
 #include "esp_err.h"
 #include <stdbool.h>
 
+#define TRACKING_POINT_X_MM 0.0f
+#define TRACKING_POINT_Y_MM 0.0f
+
 typedef struct{
     float delta_x;
     float delta_angle;
@@ -18,25 +21,26 @@ typedef struct {
     uint8_t index;
 } LineVectorMM_t;
 
-typedef enum{
-    MOVING_TO_LOAD = 0,
-    APPROACHING_LOAD,
-    ARRIVED_AT_LOAD,
-    LOADING,
-    MOVE_TO_INTERSECTION,
-    MOVING_TO_DEST,
-    APPROACHING_DEST,
-    ARRIVED_AT_DEST
-}Routine_t;
+typedef struct {
+    float x_mm;
+    float y_mm;
+} LinePointMM_t;
+
+// Observation from the latest camera update. No mission state is changed here.
+typedef struct {
+    bool frame_valid;
+    bool line_detected;
+    bool vector_valid;
+    Error_t error;
+    LineVectorMM_t vector;
+    uint8_t intersection_count;
+    LinePointMM_t intersections[CAMERA_MAX_INTERSECTIONS];
+} LineObservation_t;
 
 void Line_Init(void);
 void Line_Reset(void);
-bool Line_isLineDetected(void); //check if line is detected.
-void Line_getError(Error_t *error);
-bool Line_getVectorMM(LineVectorMM_t *vector);
-void Line_setDefaultTurn(int16_t angle);
-esp_err_t Line_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection
-Routine_t Line_GetRoute(void);
-void Line_SetRoute(Routine_t new_route);
+// Acquire and convert camera data once per scheduler sampling phase.
+void Line_Update(bool track_intersections);
+void Line_GetObservation(LineObservation_t *output);
 
 #endif /*LINE_TRACKING_H*/

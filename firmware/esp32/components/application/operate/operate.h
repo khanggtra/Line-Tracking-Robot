@@ -13,9 +13,19 @@ typedef enum
     ROBOT_ERROR
 } RobotState_t;
 
+// Automatic mission phases; stopped modes retain the last active phase.
+typedef enum {
+    ROUTE_TO_LOAD = 0,
+    ROUTE_LEAVING_LOAD,
+    ROUTE_TO_TURN,
+    ROUTE_TURNING,
+    ROUTE_TO_DEST
+} RoutePhase_t;
+
 void Operate_Init(void);
 void Operate_SetState(RobotState_t newState);
 RobotState_t Operate_GetState(void);
+RoutePhase_t Operate_GetRoutePhase(void);
 
 // Confirmed load from the ADC measurement, in kilograms (0 until confirmed).
 float Operate_GetPayloadMassKg(void);

@@ -6,8 +6,7 @@
 #define SPI_FRAME_SIZE 5
 
 esp_err_t SPI_Init(void);
-esp_err_t SPI_Transmit(void);
-void SPI_setTXdata(uint8_t* transfer_data); //Set TX data to tranfer
-void SPI_getRXdata(uint8_t* received_data); //Get RX data
+// Exchange a complete frame synchronously using the caller's buffers.
+esp_err_t SPI_Transfer(const uint8_t *tx, uint8_t *rx);
 
 #endif /*SPI_INTERFACE*/

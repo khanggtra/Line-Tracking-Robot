@@ -2,6 +2,7 @@
 #define SLAVEUNIT_INTERFACE_H
 
 #include <stdint.h>
+#include "esp_err.h"
 
 typedef struct{
     int16_t Fb_speed_meassured_rpm;
@@ -15,9 +16,9 @@ typedef struct{
     uint8_t Cmd_state_updated; //0: not updated, 1: updated
 }CommandData_t;
 
-void Slave_Init(void);
-void Slave_setCommand(CommandData_t data); //Set the speed reference for slave
+esp_err_t Slave_Init(void);
+// Exchange one command frame and atomically publish successful feedback.
+esp_err_t Slave_Exchange(const CommandData_t *command);
 void Slave_getFeedback(FeedbackData_t* data); //Get displacement (mm) and update in Sampling module
-void Slave_ready2Com(void); //Ready to comunicate
 
 #endif /*SLAVEUNIT_INTERFACE_H*/

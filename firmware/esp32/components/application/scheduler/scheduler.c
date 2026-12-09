@@ -37,17 +37,14 @@ void Scheduler_Init(void)
     Output_Init();
 }
 
-
 //Wait until the next scheduled offset. lastWakeTime is advanced by period ticks.
 static void Scheduler_WaitOffset(TickType_t *lastWakeTime, TickType_t period);
-
 
 void Scheduler_runCycle(void)
 {
     static TickType_t cycleWakeTime = 0;
     static bool firstCycle = true;
     const TickType_t majorCycle = SCHEDULER_MAJOR_CYCLE_TICK;
-
 
     if(firstCycle){
         //get the start ticks at the begin of current cycle
@@ -62,7 +59,7 @@ void Scheduler_runCycle(void)
 
     previousOffset = SCHEDULER_SAMPLING_OFFSET_TICK;
     //Get sample
-    Sampling_updateSample();
+    Sampling_updateSample(Operate_GetRoutePhase() != ROUTE_TO_DEST);
     //Free CPU until next task time
     Scheduler_WaitOffset(&scheduledWakeTime, SCHEDULER_OPERATE_OFFSET_TICK - previousOffset);
 
@@ -75,7 +72,6 @@ void Scheduler_runCycle(void)
     previousOffset = SCHEDULER_OUTPUT_OFFSET_TICK;
     //Transmit the selected references to STM32 once per cycle.
     Output_runOutput();
-
 
     //Free CPU until the end of the major cycle.
     Scheduler_WaitOffset(&scheduledWakeTime, majorCycle - previousOffset);

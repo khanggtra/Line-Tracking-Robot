@@ -4,7 +4,6 @@
 
 #include "esp_timer.h"
 #include "esp_err.h"
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -49,8 +48,6 @@
 #define PIXY_TYPE_SET_NEXT_TURN         0x3A
 #define PIXY_TYPE_SET_DEFAULT_TURN      0x3C
 
-static const char *TAG = "CAMERA";
-
 typedef struct {
     uint8_t type;
     uint8_t length;
@@ -86,28 +83,16 @@ void Camera_Init(void){
     memset(&camera_features, 0, sizeof(camera_features));
     esp_err_t err = UART_Init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "UART initialization failed: %s", esp_err_to_name(err));
         return;
     }
-    ESP_LOGI(TAG, "Waiting for Pixy2 startup (up to %u ms)",
-             CAMERA_BOOT_TIMEOUT_MS);
     err = waitForCameraReady();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Pixy2 startup failed: %s",
-                 esp_err_to_name(err));
         return;
     }
 
     camera_uart_ready = true;
-    ESP_LOGI(TAG, "Pixy2 is ready");
 
-    err = setLamp(LAMP_STATE, false);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to turn on Pixy2 lamp: %s",
-                 esp_err_to_name(err));
-    } else {
-        ESP_LOGI(TAG, "Pixy2 lamp is on");
-    }
+    (void)setLamp(LAMP_STATE, false);
 }
 
 static esp_err_t setLamp(bool upper, bool lower)
@@ -245,8 +230,6 @@ static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
 
         result = sendRequest(request_type, features);
         if (result != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to send feature request: %s",
-                     esp_err_to_name(result));
             return result;
         }
         //Calcute time remain until deadline
@@ -261,8 +244,6 @@ static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
         );
 
         if (result != ESP_OK) {
-            ESP_LOGW(TAG, "Pixy2 feature response failed: %s",
-                     esp_err_to_name(result));
             return result;
         }
 
@@ -393,7 +374,6 @@ static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline
     size_t total_received = 0U;
 
     while (total_received < length) {
-
         int64_t remaining_us =
             deadline_us - esp_timer_get_time();
 
@@ -431,7 +411,6 @@ static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline
 
     return ESP_OK;
 }
-
 
 static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms)
 {
@@ -524,8 +503,6 @@ static esp_err_t readPacket(CameraPacket_t *packet, uint32_t timeout_ms)
     return ESP_OK;
 }
 
-
-
 static uint16_t calculateChecksum(const uint8_t *data, size_t length){
     uint16_t checksum = 0U;
 
@@ -552,7 +529,6 @@ static esp_err_t parseVectorSection(const uint8_t *data, size_t length, CamFeatu
     }
 
     for (size_t i = 0U; i < vector_count; i++) {
-
         const size_t offset = i * PIXY_VECTOR_SIZE;
 
         Vector_t *vector = &output->vectors[i];
@@ -580,7 +556,6 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
     Intersection_t ignored_intersection;
 
     while (offset < length) {
-
         // Each intersection includes a 4-byte header and six 4-byte line slots.
         if ((length - offset) < PIXY_INTERSECTION_SIZE) {
             return ESP_ERR_INVALID_SIZE;
@@ -609,7 +584,6 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
         }
 
         for (size_t i = 0U; i < intersection->m_n; i++) {
-
             intersection->m_intLines[i].m_index =
                 data[offset];
 
@@ -648,7 +622,6 @@ static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, Ca
     size_t offset = 0U;
 
     while (offset < payload_length) {
-
         // Each Feature Section has Type + Length + Data.
         if ((payload_length - offset) < 2U) {
             return ESP_ERR_INVALID_SIZE;
@@ -664,7 +637,6 @@ static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, Ca
         esp_err_t result = ESP_OK;
 
         switch (feature_type) {
-
             case PIXY_FEATURE_SECTION_VECTOR:
                 //Read Vector data
                 result = parseVectorSection(

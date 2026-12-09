@@ -5,10 +5,6 @@
 #include "wifi_tcp.h"
 #include "wifi_ota.h"
 
-#include "esp_log.h"
-
-static const char *TAG = "WIFI_INTERFACE";
-
 static bool wifi_initialized = false;
 
 esp_err_t WIFI_Init(void)
@@ -23,7 +19,6 @@ esp_err_t WIFI_Init(void)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "Wi-Fi core initialization failed");
         return err;
     }
 
@@ -32,7 +27,6 @@ esp_err_t WIFI_Init(void)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "TCP server initialization failed");
         return err;
     }
 
@@ -40,42 +34,27 @@ esp_err_t WIFI_Init(void)
 
     if (err != ESP_OK)
     {
-        ESP_LOGE(TAG, "OTA initialization failed");
         return err;
     }
 
-
     wifi_initialized = true;
-
-    ESP_LOGI(TAG, "Wi-Fi interface initialized successfully");
 
     return ESP_OK;
 }
 
 esp_err_t WIFI_UpdateTelemetry(const WIFI_Telemetry_t *data)
 {
-
     return WIFI_TCP_UpdateTelemetry(data);
 }
 
-bool WIFI_IsStartRequested(void)
+bool WIFI_TakeStartRequest(void)
 {
-    return WIFI_TCP_IsStartRequested();
+    return WIFI_TCP_TakeStartRequest();
 }
 
-void WIFI_ClearStartRequest(void)
+bool WIFI_TakeResetRequest(void)
 {
-    WIFI_TCP_ClearStartRequest();
-}
-
-bool WIFI_IsResetRequested(void)
-{
-    return WIFI_TCP_IsResetRequested();
-}
-
-void WIFI_ClearResetRequest(void)
-{
-    WIFI_TCP_ClearResetRequest();
+    return WIFI_TCP_TakeResetRequest();
 }
 
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command)
@@ -87,7 +66,6 @@ bool WIFI_IsClientConnected(void)
 {
     return WIFI_TCP_IsClientConnected();
 }
-
 
 bool WIFI_IsOtaInProgress(void)
 {
