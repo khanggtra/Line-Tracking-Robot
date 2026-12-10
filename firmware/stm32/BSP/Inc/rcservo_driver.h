@@ -13,6 +13,9 @@
 #define RS_ANGLE_MAX 900
 #define RC_ANGLE_DEFAULT 0
 
+#define RS_ANGLE_MIN_LIMIT -400
+#define RS_ANGLE_MAX_LIMIT 400
+
 void RS_init(void); // Initialize the RC servo driver
 void RS_setangle(int32_t angle); // Set the angle of the RC servo driver,
 

@@ -8,11 +8,18 @@
 
 #define DENOMINATOR_EPSILON 1e-6f
 #define LINE_EPSILON 1e-6f
+#define TWO_PI_RAD 6.2831853071795864769f
 
 static LineObservation_t observation;
 static uint8_t lost_count;
 static uint32_t last_frame_sequence;
 static uint32_t last_intersection_sequence;
+static struct {
+    bool initialized;
+    uint8_t vector_index;
+    int64_t time_us;
+    Error_t value;
+} error_filter;
 
 static bool IsFresh(int64_t timestamp_us, int64_t now_us)
 {
@@ -38,6 +45,31 @@ static bool PixelToMM(float pixel_x, float pixel_y, LinePointMM_t *point)
     return isfinite(point->x_mm) && isfinite(point->y_mm);
 }
 
+static Error_t FilterError(Error_t measured, uint8_t vector_index, int64_t time_us)
+{
+    const int64_t elapsed_us = time_us - error_filter.time_us;
+    // Seed from the measurement after a reset, branch change or stale interval.
+    if (!error_filter.initialized || vector_index != error_filter.vector_index ||
+        elapsed_us <= 0 || elapsed_us > LINE_SAMPLE_MAX_AGE_US) {
+        error_filter.value = measured;
+    } else {
+        const float dt_us = (float)elapsed_us;
+        const float lateral_alpha = dt_us / (LINE_LATERAL_ERROR_EMA_TAU_US + dt_us);
+        const float heading_alpha = dt_us / (LINE_HEADING_ERROR_EMA_TAU_US + dt_us);
+        error_filter.value.delta_x += lateral_alpha *
+            (measured.delta_x - error_filter.value.delta_x);
+        // Average along the shortest arc, including headings across +/- pi.
+        const float heading_delta = remainderf(
+            measured.delta_angle - error_filter.value.delta_angle, TWO_PI_RAD);
+        error_filter.value.delta_angle = remainderf(
+            error_filter.value.delta_angle + heading_alpha * heading_delta, TWO_PI_RAD);
+    }
+    error_filter.initialized = true;
+    error_filter.vector_index = vector_index;
+    error_filter.time_us = time_us;
+    return error_filter.value;
+}
+
 static bool UpdateVector(LineObservation_t *next, const CamFeature_t *feature,
                          int64_t frame_time_us)
 {
@@ -46,6 +78,15 @@ static bool UpdateVector(LineObservation_t *next, const CamFeature_t *feature,
     LinePointMM_t p0, p1;
     if (!PixelToMM(vector->m_x0, vector->m_y0, &p0) ||
         !PixelToMM(vector->m_x1, vector->m_y1, &p1)) return false;
+    const float delta_x = p1.x_mm - p0.x_mm;
+    const float delta_y = p1.y_mm - p0.y_mm;
+    if (fabsf(delta_y) < LINE_EPSILON) return false;
+    const Error_t measured = {
+        .delta_x = p0.x_mm + delta_x / delta_y *
+            (TRACKING_POINT_Y_MM - p0.y_mm) - TRACKING_POINT_X_MM,
+        .delta_angle = atan2f(delta_x, delta_y)
+    };
+    if (!isfinite(measured.delta_x) || !isfinite(measured.delta_angle)) return false;
     next->vector_valid = true;
     next->vector_time_us = frame_time_us;
     next->vector = (LineVectorMM_t){
@@ -53,13 +94,7 @@ static bool UpdateVector(LineObservation_t *next, const CamFeature_t *feature,
         .x1_mm = p1.x_mm, .y1_mm = p1.y_mm,
         .index = vector->m_index
     };
-    const float delta_x = p1.x_mm - p0.x_mm;
-    const float delta_y = p1.y_mm - p0.y_mm;
-    if (fabsf(delta_y) >= LINE_EPSILON) {
-        next->error.delta_x = p0.x_mm + delta_x / delta_y *
-            (TRACKING_POINT_Y_MM - p0.y_mm) - TRACKING_POINT_X_MM;
-        next->error.delta_angle = atan2f(delta_x, delta_y);
-    }
+    next->error = FilterError(measured, vector->m_index, frame_time_us);
     return true;
 }
 
@@ -73,6 +108,7 @@ void Line_Reset(void)
     CameraServiceSnapshot_t camera;
     CameraService_GetSnapshot(&camera);
     observation = (LineObservation_t){.camera_lamp_on = -1};
+    error_filter.initialized = false;
     last_frame_sequence = camera.frame_sequence;
     last_intersection_sequence = camera.intersection_sequence;
     lost_count = 0U;
@@ -104,10 +140,10 @@ void Line_Update(bool track_intersections)
         next.frame_time_us = camera.frame_time_us;
         next.frame_sequence = camera.frame_sequence;
         next.vector_valid = false;
-        if (feature->numVectors == 0U) {
-            if (lost_count < LINE_LOST_FRAME_LIMIT) lost_count++;
-        } else if (UpdateVector(&next, feature, camera.frame_time_us)) {
+        if (UpdateVector(&next, feature, camera.frame_time_us)) {
             lost_count = 0U;
+        } else if (lost_count < LINE_LOST_FRAME_LIMIT) {
+            lost_count++;
         }
     }
 
@@ -126,6 +162,7 @@ void Line_Update(bool track_intersections)
     next.frame_valid = IsFresh(next.frame_time_us, now_us);
     next.line_detected = IsFresh(next.vector_time_us, now_us) &&
         lost_count < LINE_LOST_FRAME_LIMIT;
+    if (!next.line_detected) error_filter.initialized = false;
     next.vector_valid = next.vector_valid && next.line_detected && next.frame_valid;
     next.frame_new = next.frame_new && next.frame_valid;
 

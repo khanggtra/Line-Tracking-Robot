@@ -4,13 +4,21 @@
 
 static volatile FeedbackData_t Fb_data;
 static volatile CommandData_t Cmd_data;
+static uint8_t state_updated_pending;
 
 void MasterUnit_Init(){
+    state_updated_pending = 0U;
     SPIInterface_Init();
 }
 
 void MasterUnit_getCommand(CommandData_t *data){
     *data = Cmd_data;
+}
+
+bool MasterUnit_takeStateUpdated(void){
+    const bool pending = state_updated_pending != 0U;
+    state_updated_pending = 0U;
+    return pending;
 }
 
 void MasterUnit_setFeedback(FeedbackData_t data){
@@ -25,9 +33,13 @@ void MasterUnit_Ready2Com(){
     PackFeedback(TX_buffer, &Fb_data);
     SPIInterface_setTXdata(TX_buffer);
 
-    SPIInterface_getRXdata(RX_buffer);
-    UnpackCommand(RX_buffer, &Cmd_data);
     SPIInterface_Process();
+    if (SPIInterface_getRXdata(RX_buffer)) {
+        UnpackCommand(RX_buffer, &Cmd_data);
+        if (Cmd_data.Cmd_state_updated != 0U) {
+            state_updated_pending = 1U;
+        }
+    }
 }
 
 static void PackFeedback(uint8_t *buffer, const volatile FeedbackData_t *data){

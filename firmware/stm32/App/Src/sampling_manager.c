@@ -13,10 +13,16 @@ void Sampling_Init(void) {
 
 void Sampling_sendStatus(void){
     static FeedbackData_t Fb_data;
-    GPIO_PinState state = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8);
-    if(state == GPIO_PIN_RESET){
-            Fb_data.Fb_button_pressed = 1;
+    static bool button_was_pressed = false;
+    if (MasterUnit_takeStateUpdated()) {
+        Fb_data.Fb_button_pressed = 0U;
     }
+    GPIO_PinState state = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8);
+    const bool button_pressed = state == GPIO_PIN_RESET;
+    if (button_pressed && !button_was_pressed) {
+        Fb_data.Fb_button_pressed = 1U;
+    }
+    button_was_pressed = button_pressed;
     SpeedEstimator_getSpeed(&Fb_data.Fb_speed_meassured_rpm);
     SpeedEstimator_getDisplacement(&Fb_data.Fb_displacement_meassured_mm);
     MasterUnit_setFeedback(Fb_data);

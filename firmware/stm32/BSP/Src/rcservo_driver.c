@@ -16,10 +16,10 @@ void RS_init(void) {
 }
 
 void RS_setangle(int32_t angle) {
-    if (angle < RS_ANGLE_MIN)
-        angle = RS_ANGLE_MIN;
-    else if (angle > RS_ANGLE_MAX)
-        angle = RS_ANGLE_MAX;
+    if (angle < RS_ANGLE_MIN_LIMIT)
+        angle = RS_ANGLE_MIN_LIMIT;
+    else if (angle > RS_ANGLE_MAX_LIMIT)
+        angle = RS_ANGLE_MAX_LIMIT;
 
     uint32_t pulse_width_us = RS_MIN_PULSE_WIDTH_US
     + ((uint32_t)(angle - RS_ANGLE_MIN)

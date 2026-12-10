@@ -41,7 +41,7 @@ typedef struct {
     int64_t vector_time_us;
     int64_t intersection_time_us;
     int64_t intersection_observed_time_us;
-    Error_t error;
+    Error_t error; // EMA-filtered steering errors; vector coordinates stay unfiltered.
     LineVectorMM_t vector;
     uint8_t intersection_count;
     LinePointMM_t intersections[CAMERA_MAX_INTERSECTIONS];

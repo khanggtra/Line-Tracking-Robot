@@ -126,6 +126,21 @@ target_include_directories(camera_service_test PRIVATE
 target_link_libraries(camera_service_test PRIVATE m)
 add_test(NAME camera_service COMMAND camera_service_test)
 
+add_executable(line_filter_test
+    line_filter_test.c
+    "${FIRMWARE_ROOT}/components/application/line_tracking/line_tracking.c"
+)
+target_compile_features(line_filter_test PRIVATE c_std_11)
+target_compile_options(line_filter_test PRIVATE -Wall -Wextra -Werror)
+target_include_directories(line_filter_test PRIVATE
+    stubs
+    "${FIRMWARE_ROOT}/components/application/line_tracking"
+    "${FIRMWARE_ROOT}/components/application/camera_service"
+    "${FIRMWARE_ROOT}/components/driver/camera_interface"
+)
+target_link_libraries(line_filter_test PRIVATE m)
+add_test(NAME line_error_ema COMMAND line_filter_test)
+
 add_executable(camera_uart_test
     camera_uart_test.c
     "${FIRMWARE_ROOT}/components/driver/camera_interface/camera_interface.c"
