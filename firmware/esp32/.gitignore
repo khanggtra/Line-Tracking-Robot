@@ -78,3 +78,9 @@ Desktop.ini
 *.workspace # General workspace files, can be from various tools
 *.suo       # Visual Studio Solution User Options
 *.sln.docstates # Visual Studio
+
+# Include the ESP32 application image in normal commits and pushes.
+# Keep the remaining build files and subdirectories ignored.
+!/build/
+/build/*
+!/build/esp32.bin
