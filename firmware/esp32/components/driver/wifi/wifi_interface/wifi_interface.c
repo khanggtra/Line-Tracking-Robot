@@ -67,6 +67,11 @@ bool WIFI_IsClientConnected(void)
     return WIFI_TCP_IsClientConnected();
 }
 
+bool WIFI_TakeLampCommand(bool *on)
+{
+    return WIFI_TCP_TakeLampCommand(on);
+}
+
 bool WIFI_IsOtaInProgress(void)
 {
     return WIFI_OTA_IsInProgress();

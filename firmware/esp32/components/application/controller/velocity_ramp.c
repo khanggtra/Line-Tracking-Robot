@@ -12,8 +12,13 @@ static void UpdateRamp(int64_t now_us)
 {
     if (now_us > last_update_us) {
         const float elapsed_s = (float)(now_us - last_update_us) / 1000000.0f;
-        ramp_velocity_mps = fminf(target_velocity_mps,
-            ramp_velocity_mps + VELOCITY_RAMP_ACCELERATION_MPS2 * elapsed_s);
+        if (ramp_velocity_mps < target_velocity_mps) {
+            ramp_velocity_mps = fminf(target_velocity_mps,
+                ramp_velocity_mps + VELOCITY_RAMP_ACCELERATION_MPS2 * elapsed_s);
+        } else if (ramp_velocity_mps > target_velocity_mps) {
+            ramp_velocity_mps = fmaxf(target_velocity_mps,
+                ramp_velocity_mps - VELOCITY_RAMP_DECELERATION_MPS2 * elapsed_s);
+        }
     }
     last_update_us = now_us;
 }
@@ -28,13 +33,13 @@ void VelocityRamp_Reset(void)
 void VelocityRamp_SetTarget(float velocity_mps)
 {
     // Account for time under the previous target before changing it. Repeated
-    // calls with the same target must not restart acceleration from zero.
+    // calls with the same target must preserve the current ramp velocity.
     UpdateRamp(esp_timer_get_time());
-    target_velocity_mps = isfinite(velocity_mps) && velocity_mps > 0.0f
-        ? velocity_mps : 0.0f;
-    if (target_velocity_mps < ramp_velocity_mps) {
-        ramp_velocity_mps = target_velocity_mps;
+    if (!isfinite(velocity_mps) || velocity_mps < 0.0f) {
+        VelocityRamp_Reset();
+        return;
     }
+    target_velocity_mps = velocity_mps;
 }
 
 float VelocityRamp_GetVelocity(void)

@@ -36,6 +36,7 @@ typedef struct
     uint16_t displacement_mm; // Raw measured displacement returned by STM32.
     float payload_mass_kg;
     int32_t wsensor_adc; // Raw ADC (0..4095); -1 if unavailable.
+    int8_t camera_lamp_on; // -1 unknown, 0 off, 1 on; acknowledged by Pixy2.
     float line_error_mm;
 
     bool line_detected;
@@ -64,6 +65,8 @@ bool WIFI_TakeResetRequest(void);
 
 /* Manual control command interface */
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command);
+// Take the latest lamp request without changing the robot operating state.
+bool WIFI_TakeLampCommand(bool *on);
 
 /* Connection status */
 bool WIFI_IsClientConnected(void);

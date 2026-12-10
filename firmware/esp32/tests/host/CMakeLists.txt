@@ -46,3 +46,53 @@ target_include_directories(stm32_link_test PRIVATE
     "${FIRMWARE_ROOT}/components/driver/spi_interface"
 )
 add_test(NAME stm32_link COMMAND stm32_link_test)
+
+add_executable(camera_lamp_test
+    camera_lamp_test.c
+    "${FIRMWARE_ROOT}/components/driver/camera_interface/camera_interface.c"
+)
+target_compile_features(camera_lamp_test PRIVATE c_std_11)
+target_compile_options(camera_lamp_test PRIVATE -Wall -Wextra -Werror)
+target_include_directories(camera_lamp_test PRIVATE
+    stubs
+    "${FIRMWARE_ROOT}/components/driver/camera_interface"
+    "${FIRMWARE_ROOT}/components/driver/uart_interface"
+)
+add_test(NAME camera_lamp COMMAND camera_lamp_test)
+
+add_executable(velocity_ramp_test
+    velocity_ramp_test.c
+    "${FIRMWARE_ROOT}/components/application/controller/velocity_ramp.c"
+)
+target_compile_features(velocity_ramp_test PRIVATE c_std_11)
+target_compile_options(velocity_ramp_test PRIVATE -Wall -Wextra -Werror)
+target_include_directories(velocity_ramp_test PRIVATE
+    stubs
+    "${FIRMWARE_ROOT}/components/application/controller"
+)
+target_link_libraries(velocity_ramp_test PRIVATE m)
+add_test(NAME velocity_ramp COMMAND velocity_ramp_test)
+
+add_executable(scheduler_test
+    scheduler_test.c
+    "${FIRMWARE_ROOT}/components/application/scheduler/scheduler.c"
+)
+
+target_compile_features(scheduler_test PRIVATE c_std_11)
+target_compile_options(scheduler_test PRIVATE -Wall -Wextra -Werror)
+target_include_directories(scheduler_test PRIVATE
+    stubs
+    "${FIRMWARE_ROOT}/components/application/scheduler"
+    "${FIRMWARE_ROOT}/components/application/sampling_manager"
+    "${FIRMWARE_ROOT}/components/application/line_tracking"
+    "${FIRMWARE_ROOT}/components/application/operate"
+    "${FIRMWARE_ROOT}/components/application/output"
+    "${FIRMWARE_ROOT}/components/driver/camera_interface"
+    "${FIRMWARE_ROOT}/components/driver/slaveunit_interface"
+)
+
+foreach(scenario normal sampling_overrun exact_boundary one_tick_overrun
+                 repeated_overrun operate_overrun output_overrun
+                 tick_wrap overrun_tick_wrap late_wake)
+    add_test(NAME scheduler_${scenario} COMMAND scheduler_test ${scenario})
+endforeach()

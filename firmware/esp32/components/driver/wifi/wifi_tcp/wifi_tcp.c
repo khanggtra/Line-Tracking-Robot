@@ -27,6 +27,7 @@ static WIFI_Telemetry_t telemetry_data = {
     .velocity_mps = 0.0f,
     .payload_mass_kg = 0.0f,
     .wsensor_adc = -1,
+    .camera_lamp_on = -1,
     .line_error_mm = 0.0f,
     .line_detected = false,
     .state = WIFI_ROBOT_STATE_IDLE
@@ -35,6 +36,8 @@ static WIFI_Telemetry_t telemetry_data = {
 static bool start_requested = false;
 static bool reset_requested = false;
 static bool manual_command_pending = false;
+static bool lamp_command_pending;
+static bool lamp_command_on;
 static WIFI_ManualCommand_t manual_command = {0};
 static bool client_connected = false;
 
@@ -161,6 +164,18 @@ static void tcp_process_command(const char *command)
         portEXIT_CRITICAL(&tcp_mux);
 
     }
+    else if (strcmp(command_name, "LAMP") == 0)
+    {
+        double on;
+        if (!tcp_get_json_number(command, "on", &on) || (on != 0.0 && on != 1.0))
+        {
+            return;
+        }
+        portENTER_CRITICAL(&tcp_mux);
+        lamp_command_on = on == 1.0;
+        lamp_command_pending = true;
+        portEXIT_CRITICAL(&tcp_mux);
+    }
     else if (strcmp(command_name, "MANUAL") == 0)
     {
         double velocity;
@@ -241,6 +256,7 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "\"displacement_mm\":%u,"
         "\"payload_mass_kg\":%.3f,"
         "\"wsensor_adc\":%d,"
+        "\"camera_lamp_on\":%d,"
         "\"line_error_mm\":%.3f,"
         "\"line_detected\":%s,"
         "\"line_vector\":{\"valid\":%s,\"units\":\"mm\","
@@ -251,6 +267,7 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         (unsigned int)data.displacement_mm,
         (double)data.payload_mass_kg,
         (int)data.wsensor_adc,
+        (int)data.camera_lamp_on,
         (double)data.line_error_mm,
         data.line_detected ? "true" : "false",
         data.line_vector.valid ? "true" : "false",
@@ -519,4 +536,21 @@ bool WIFI_TCP_IsClientConnected(void)
     portEXIT_CRITICAL(&tcp_mux);
 
     return connected;
+}
+
+bool WIFI_TCP_TakeLampCommand(bool *on)
+{
+    if (on == NULL)
+    {
+        return false;
+    }
+    portENTER_CRITICAL(&tcp_mux);
+    const bool pending = lamp_command_pending;
+    if (pending)
+    {
+        *on = lamp_command_on;
+        lamp_command_pending = false;
+    }
+    portEXIT_CRITICAL(&tcp_mux);
+    return pending;
 }

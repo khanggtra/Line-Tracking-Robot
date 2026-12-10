@@ -10,7 +10,7 @@ typedef struct{
 void Controller_Init(void);
 // Calculate references without changing robot state or transmitting output.
 Control_t Controller_update(float lateral_error_mm, float heading_error_rad);
-// Set target in m/s: ramp up at 1.25 m/s^2; lower targets apply immediately.
+// Set target in m/s: ramp up/down at the limits in velocity_ramp.h.
 void Controller_SetDVelocity(float desired_velocity);
 // Clear output and reset the ramp and target to zero.
 void Controller_Reset(void);

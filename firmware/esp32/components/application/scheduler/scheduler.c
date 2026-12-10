@@ -69,15 +69,14 @@ void Scheduler_runCycle(void)
 
     Scheduler_WaitOffset(&scheduledWakeTime, SCHEDULER_OUTPUT_OFFSET_TICK - previousOffset);
 
-    previousOffset = SCHEDULER_OUTPUT_OFFSET_TICK;
     //Transmit the selected references to STM32 once per cycle.
     Output_runOutput();
 
-    //Free CPU until the end of the major cycle.
-    Scheduler_WaitOffset(&scheduledWakeTime, majorCycle - previousOffset);
-    
-    // Update the start time for the next cycle.
-    cycleWakeTime = scheduledWakeTime;
+    // Skip elapsed cycles and wait for the next future release on the same grid.
+    // Unsigned tick subtraction also handles the tick counter wrapping around.
+    const TickType_t elapsedTicks = xTaskGetTickCount() - cycleWakeTime;
+    cycleWakeTime += (elapsedTicks / majorCycle) * majorCycle;
+    Scheduler_WaitOffset(&cycleWakeTime, majorCycle);
 }
 
 static void Scheduler_Task(void *pvParameters)

@@ -51,6 +51,10 @@ typedef struct{
 
 
 void Camera_Init(void);
+// White illumination LEDs; call from the same task that reads camera features.
+esp_err_t Camera_SetLamp(bool on);
+// Last acknowledged state: -1 unknown, 0 off, 1 on. Read on the camera task.
+int8_t Camera_GetLampState(void);
 esp_err_t Camera_getMainFeatures(void); //Request and received features from Pixy2 
 // Keep the primary tracking vector and refresh visible intersections with getAllFeatures.
 esp_err_t Camera_getMainFeaturesWithIntersections(void);

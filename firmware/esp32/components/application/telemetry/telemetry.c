@@ -22,6 +22,7 @@ esp_err_t Telemetry_Update(void)
         .displacement_mm = sample.feedback.Fb_displacement_meassured_mm,
         .payload_mass_kg = Operate_GetPayloadMassKg(),
         .wsensor_adc = sample.wsensor_adc,
+        .camera_lamp_on = sample.camera_lamp_on,
         .line_error_mm = sample.line.error.delta_x,
         .line_detected = camera_fresh && sample.line.line_detected,
         .state = (WIFI_RobotState_t)Operate_GetState(),

@@ -7,13 +7,13 @@
 static Control_t control_signal;
 
 // Gains use lateral error in meters and heading error in radians.
-#define LYAPUNOV_CONTROLLER_K2 100.0f
-#define LYAPUNOV_CONTROLLER_K3 5.0f
+#define LYAPUNOV_CONTROLLER_K2 150.0f
+#define LYAPUNOV_CONTROLLER_K3 0.2f
 
 static const float desired_omega_radps = 0.0f;
 
 // DA2.xlsx measures radii down to 197.25895 mm; round up into that range.
-#define MINIMUM_TURNING_RADIUS_MM 100.0f
+#define MINIMUM_TURNING_RADIUS_MM 200.0f
 // appro2.m fits the steering-to-servo model over [-30, 30] degrees.
 #define STEERING_LIMIT_DEG 60.0f
 // Match the mechanical limits enforced by STM32's rcservo_driver.h.

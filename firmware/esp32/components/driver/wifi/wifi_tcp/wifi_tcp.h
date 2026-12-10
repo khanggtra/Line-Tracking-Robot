@@ -16,6 +16,7 @@ bool WIFI_TCP_TakeResetRequest(void);
 
 /* Manual control command interface */
 bool WIFI_TCP_GetManualCommand(WIFI_ManualCommand_t *command);
+bool WIFI_TCP_TakeLampCommand(bool *on);
 
 /* Connection status */
 bool WIFI_TCP_IsClientConnected(void);

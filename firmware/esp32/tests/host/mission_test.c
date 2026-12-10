@@ -24,6 +24,11 @@ static int32_t adc_raw;
 static CamFeature_t camera_frame;
 static esp_err_t camera_result;
 static esp_err_t turn_result;
+static esp_err_t lamp_result;
+static int8_t lamp_state;
+static bool lamp_requested;
+static bool lamp_on;
+static unsigned int lamp_calls;
 static int16_t next_turn;
 static unsigned int turn_calls;
 static bool start_requested;
@@ -35,7 +40,13 @@ static CommandData_t command;
 static WIFI_Telemetry_t telemetry;
 
 int64_t esp_timer_get_time(void) { return now_us; }
-void Camera_Init(void) {}
+void Camera_Init(void) { lamp_state = 0; }
+esp_err_t Camera_SetLamp(bool on) {
+    lamp_calls++;
+    lamp_state = lamp_result == ESP_OK ? (int8_t)on : -1;
+    return lamp_result;
+}
+int8_t Camera_GetLampState(void) { return lamp_state; }
 esp_err_t Camera_getMainFeatures(void) { return camera_result; }
 esp_err_t Camera_getMainFeaturesWithIntersections(void) { return camera_result; }
 void Camera_getFeatures(CamFeature_t *output) { *output = camera_frame; }
@@ -71,6 +82,12 @@ bool WIFI_GetManualCommand(WIFI_ManualCommand_t *output) {
     return true;
 }
 bool WIFI_IsClientConnected(void) { return connected; }
+bool WIFI_TakeLampCommand(bool *on) {
+    if (!lamp_requested) return false;
+    *on = lamp_on;
+    lamp_requested = false;
+    return true;
+}
 esp_err_t WIFI_UpdateTelemetry(const WIFI_Telemetry_t *input) {
     telemetry = *input;
     return ESP_OK;
@@ -97,6 +114,9 @@ static void Initialize(void)
     adc_raw = 0;
     camera_result = ESP_OK;
     turn_result = ESP_OK;
+    lamp_result = ESP_OK;
+    lamp_requested = false;
+    lamp_calls = 0;
     next_turn = 0;
     turn_calls = 0;
     start_requested = reset_requested = manual_requested = false;
@@ -174,11 +194,23 @@ static void ReachTurning(int32_t adc)
     CHECK(Operate_GetState() == ROBOT_RUNNING);
 }
 
+static void FinishTurn(void)
+{
+    Tick();
+    const int64_t first_clear_frame_us = now_us;
+    CycleAt(first_clear_frame_us + TURN_CLEAR_TIME_US - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    CycleAt(first_clear_frame_us + TURN_CLEAR_TIME_US);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+}
+
 static void ReachDestination(void)
 {
     ReachTurning(2000);
     Frame(-1, true, 0);
-    Ticks(INTERSECTION_CLEAR_FRAMES);
+    FinishTurn();
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
     CHECK(Operate_GetState() == ROBOT_RUNNING);
 }
@@ -220,11 +252,14 @@ static void TestLoadSpeedAndArrival(void)
     CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US - 1);
     Velocity(VELOCITY_DEFAULT);
     CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US);
-    Velocity(VELOCITY_LOW);
+    Velocity(VELOCITY_DEFAULT);
+    CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US + 200000);
+    Velocity(0.75f);
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
     Frame(32, false, 31);
     Tick();
     Stopped(ROBOT_MEASURING);
+    CHECK(VelocityRamp_GetVelocity() == 0.0f);
     puts("PASS: visible LOAD does not override its speed schedule; repeated START preserves the ramp; arrival stops without a vector");
 }
 
@@ -238,7 +273,7 @@ static void TestMeasurementAndTurns(void)
         CHECK(Operate_GetPayloadMassKg() == (heavy ? 2.0f : 1.0f));
         CHECK(turn_calls == 1);
         Frame(-1, true, 31);
-        Ticks(INTERSECTION_CLEAR_FRAMES);
+        FinishTurn();
         CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
         CHECK(Operate_GetState() == ROBOT_RUNNING);
         Tick();
@@ -279,15 +314,61 @@ static void TestIntersectionClearance(void)
     Frame(10, true, 0);
     Tick();
     CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CycleAt(now_us + TURN_CLEAR_TIME_US + 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
     Frame(-1, false, 31);
     Tick();
     CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
     Frame(-1, true, 0);
-    Ticks(INTERSECTION_CLEAR_FRAMES - 1);
-    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
     Tick();
+    const int64_t first_clear_frame_us = now_us;
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CycleAt(first_clear_frame_us + TURN_CLEAR_TIME_US - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Frame(10, true, 0);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Frame(-1, true, 0);
+    Tick();
+    CycleAt(now_us + TURN_CLEAR_TIME_US - 20000);
+    Frame(-1, false, 31);
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    Frame(-1, true, 0);
+    FinishTurn();
+    puts("PASS: leaving LOAD keeps its frame filter; TURNING needs 5 seconds of valid clear frames and restarts on interruption");
+}
+
+static void TestTurnTimerRestart(void)
+{
+    ReachTurning(2000);
+    Frame(-1, true, 0);
+    Tick();
+    CycleAt(now_us + 3000000);
+    Operate_SetState(ROBOT_PAUSED);
+    CycleAt(now_us + TURN_CLEAR_TIME_US);
+    Stopped(ROBOT_PAUSED);
+    start_requested = true;
+    Tick();
+    const int64_t resumed_us = now_us;
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CycleAt(resumed_us + TURN_CLEAR_TIME_US - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+
+    camera_result = ESP_FAIL;
+    Tick();
+    Stopped(ROBOT_ERROR);
+    camera_result = ESP_OK;
+    start_requested = true;
+    Tick();
+    const int64_t restarted_us = now_us;
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CycleAt(restarted_us + TURN_CLEAR_TIME_US - 1);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TURNING);
+    CycleAt(restarted_us + TURN_CLEAR_TIME_US);
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
-    puts("PASS: transient missing intersections and absent vectors cannot skip leaving/turning phases");
+    puts("PASS: pause or camera error clears the turn timer before resuming");
 }
 
 static void TestDestinationSpeedAndStop(void)
@@ -303,6 +384,10 @@ static void TestDestinationSpeedAndStop(void)
     CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + 1000000);
     Velocity(VELOCITY_DEFAULT);
     CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US);
+    Velocity(VELOCITY_DEFAULT);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US + 200000);
+    Velocity(0.75f);
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US + 480000);
     Velocity(VELOCITY_LOW);
     Frame(-1, true, 30);
     Tick();
@@ -391,15 +476,51 @@ static void TestSnapshotTelemetry(void)
     puts("PASS: telemetry uses one sensor snapshot, expires old camera frames and preserves signed velocity");
 }
 
+static void TestLampControl(void)
+{
+    Initialize();
+    lamp_requested = lamp_on = true;
+    Tick();
+    Stopped(ROBOT_IDLE);
+    CHECK(lamp_calls == 1 && lamp_state == 1 && !lamp_requested);
+    Tick();
+    CHECK(lamp_calls == 1);
+    CHECK(Telemetry_Update() == ESP_OK && telemetry.camera_lamp_on == 1);
+
+    start_requested = true;
+    Tick();
+    const int64_t start = now_us;
+    CycleAt(start + 200000);
+    Velocity(0.25f);
+    lamp_on = false;
+    lamp_requested = true;
+    CycleAt(start + 400000);
+    Velocity(0.5f);
+    CHECK(Operate_GetState() == ROBOT_RUNNING && lamp_state == 0);
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
+    Tick();
+    CHECK(Telemetry_Update() == ESP_OK && telemetry.camera_lamp_on == 0);
+
+    lamp_result = ESP_FAIL;
+    lamp_on = lamp_requested = true;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING && lamp_state == -1);
+    Tick();
+    CHECK(Telemetry_Update() == ESP_OK && telemetry.camera_lamp_on == -1);
+    puts("PASS: lamp toggles once, reports acknowledged state and preserves mission/ramp on errors");
+}
+
 int main(void)
 {
     TestInactiveModes();
     TestLoadSpeedAndArrival();
     TestMeasurementAndTurns();
     TestIntersectionClearance();
+    TestTurnTimerRestart();
     TestDestinationSpeedAndStop();
     TestErrorsAndTelemetry();
     TestSnapshotTelemetry();
+    TestLampControl();
     puts("All mission integration tests passed.");
     return 0;
 }

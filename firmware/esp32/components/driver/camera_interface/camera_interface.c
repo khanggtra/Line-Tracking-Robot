@@ -14,7 +14,7 @@
 //Config
 
 #define CAMERA_MAX_PAYLOAD_SIZE       255U
-#define CAMERA_UART_TIMEOUT_MS        100U
+#define CAMERA_UART_TIMEOUT_MS        10U
 #define CAMERA_BUSY_RETRY_DELAY_MS    10U
 #define CAMERA_BOOT_TIMEOUT_MS        5000U
 #define CAMERA_BOOT_RETRY_DELAY_MS    50U
@@ -57,6 +57,7 @@ typedef struct {
 
 static CamFeature_t camera_features;
 static bool camera_uart_ready;
+static int8_t camera_lamp_state = -1;
 //Send request message via UART
 static esp_err_t sendRequest(uint8_t request_type, uint8_t features);
 static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
@@ -80,6 +81,7 @@ static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, Ca
 
 void Camera_Init(void){
     camera_uart_ready = false;
+    camera_lamp_state = -1;
     memset(&camera_features, 0, sizeof(camera_features));
     esp_err_t err = UART_Init();
     if (err != ESP_OK) {
@@ -92,7 +94,22 @@ void Camera_Init(void){
 
     camera_uart_ready = true;
 
-    (void)setLamp(LAMP_STATE, false);
+    (void)Camera_SetLamp(LAMP_STATE);
+}
+
+esp_err_t Camera_SetLamp(bool on)
+{
+    if (!camera_uart_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t err = setLamp(on, false);
+    camera_lamp_state = err == ESP_OK ? (int8_t)on : -1;
+    return err;
+}
+
+int8_t Camera_GetLampState(void)
+{
+    return camera_lamp_state;
 }
 
 static esp_err_t setLamp(bool upper, bool lower)

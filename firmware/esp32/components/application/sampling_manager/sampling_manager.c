@@ -5,7 +5,7 @@
 
 #include <stddef.h>
 
-static SamplingManager_t sample = {.wsensor_adc = -1};
+static SamplingManager_t sample = {.wsensor_adc = -1, .camera_lamp_on = -1};
 static portMUX_TYPE sample_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void Sampling_Init(void)
@@ -21,6 +21,7 @@ void Sampling_updateSample(bool track_intersections)
     Line_GetObservation(&next.line);
     next.camera_sample_time_us = esp_timer_get_time();
     Slave_getFeedback(&next.feedback);
+    next.camera_lamp_on = Camera_GetLampState();
 
     uint16_t adc_raw;
     next.wsensor_adc = WS_GetADC(&adc_raw) == ESP_OK ? (int32_t)adc_raw : -1;

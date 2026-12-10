@@ -18,6 +18,7 @@ static bool buttonFeedbackSeen;
 static int64_t measurementStartUs = -1;
 static int64_t phaseStartUs;
 static uint8_t intersectionClearFrames;
+static int64_t turnClearStartUs = -1;
 static int16_t selectedTurnDeg;
 static float payloadMassKg;
 
@@ -56,6 +57,7 @@ void Operate_SetState(RobotState_t newState)
         measurementStartUs = -1;
         phaseStartUs = now_us;
         intersectionClearFrames = 0U;
+        turnClearStartUs = -1;
     }
     robotState = newState;
     taskEXIT_CRITICAL(&robotStateMux);
@@ -76,6 +78,7 @@ static void SetRoutePhase(RoutePhase_t phase)
     routePhase = phase;
     phaseStartUs = now_us;
     intersectionClearFrames = 0U;
+    turnClearStartUs = -1;
     taskEXIT_CRITICAL(&robotStateMux);
 }
 
@@ -128,6 +131,19 @@ static bool IntersectionCleared(const LineObservation_t *line)
         intersectionClearFrames++;
     }
     return intersectionClearFrames >= INTERSECTION_CLEAR_FRAMES;
+}
+
+static bool TurnIntersectionCleared(const LineObservation_t *line)
+{
+    if (!line->frame_valid || !line->vector_valid || line->intersection_count != 0U) {
+        turnClearStartUs = -1;
+        return false;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    if (turnClearStartUs < 0) {
+        turnClearStartUs = now_us;
+    }
+    return now_us - turnClearStartUs >= TURN_CLEAR_TIME_US;
 }
 
 static float DesiredVelocity(RoutePhase_t phase, int64_t elapsed_us)
@@ -189,7 +205,7 @@ static void RunAutonomous(const SamplingManager_t *sample)
             }
             break;
         case ROUTE_TURNING:
-            if (IntersectionCleared(line)) {
+            if (TurnIntersectionCleared(line)) {
                 SetRoutePhase(ROUTE_TO_DEST);
             }
             break;
@@ -216,6 +232,10 @@ static void RunAutonomous(const SamplingManager_t *sample)
 
 void Operate_Run(void)
 {
+    bool lamp_on;
+    if (WIFI_TakeLampCommand(&lamp_on)) {
+        (void)Camera_SetLamp(lamp_on);
+    }
     SamplingManager_t sample;
     Sampling_getSample(&sample);
     const bool button_pressed = sample.feedback.Fb_button_pressed != 0U;

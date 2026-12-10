@@ -12,9 +12,9 @@ static uint8_t lost_count;
 
 // Homography from image pixels to the calibrated ground plane in mm.
 static const float H[3][3] = {
-    {2.5795f, 0.1098f, -107.3806f},
-    {0.1050f, -2.6157f, 65.0614f},
-    {0.0002f, -0.0012f, 1.0f}
+    {2.8039f, 0.0034f, -105.0639f},
+    {0.0045f, -2.7443f, 74.3518f},
+    {0.0000f, 0.0006f, 1.0f}
 };
 
 static bool PixelToMM(float pixel_x, float pixel_y, LinePointMM_t *point)
