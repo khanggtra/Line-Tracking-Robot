@@ -7,7 +7,7 @@
 
 // EMA time constants. At a 20 ms frame interval, 20 ms gives alpha = 0.5.
 // Larger values smooth more but add steering delay; zero bypasses smoothing.
-#define LINE_LATERAL_ERROR_EMA_TAU_US 20000LL
-#define LINE_HEADING_ERROR_EMA_TAU_US 20000LL
+#define LINE_LATERAL_ERROR_EMA_TAU_US 10000LL
+#define LINE_HEADING_ERROR_EMA_TAU_US 10000LL
 
 #endif
