@@ -38,6 +38,8 @@ typedef struct
     int32_t wsensor_adc; // Raw ADC (0..4095); -1 if unavailable.
     int8_t camera_lamp_on; // -1 unknown, 0 off, 1 on; acknowledged by Pixy2.
     float line_error_mm;
+    float controller_k2;
+    float controller_k3;
 
     bool line_detected;
 
@@ -67,6 +69,8 @@ bool WIFI_TakeResetRequest(void);
 bool WIFI_GetManualCommand(WIFI_ManualCommand_t *command);
 // Take the latest lamp request without changing the robot operating state.
 bool WIFI_TakeLampCommand(bool *on);
+// Take the latest complete gain pair; applied by the control task.
+bool WIFI_TakeControllerGains(float *k2, float *k3);
 
 /* Connection status */
 bool WIFI_IsClientConnected(void);

@@ -72,6 +72,11 @@ bool WIFI_TakeLampCommand(bool *on)
     return WIFI_TCP_TakeLampCommand(on);
 }
 
+bool WIFI_TakeControllerGains(float *k2, float *k3)
+{
+    return WIFI_TCP_TakeControllerGains(k2, k3);
+}
+
 bool WIFI_IsOtaInProgress(void)
 {
     return WIFI_OTA_IsInProgress();

@@ -4,6 +4,7 @@
 #include "output.h"
 #include "line_tracking.h"
 #include "sampling_manager.h"
+#include "camera_service.h"
 #include "controller.h"
 #include "camera_interface.h"
 #include "wifi_interface.h"
@@ -26,6 +27,7 @@ static void SetPayloadMassKg(float mass_kg);
 static void SetRoutePhase(RoutePhase_t phase);
 static void ProcessMeasurement(const SamplingManager_t *sample);
 static void RunAutonomous(const SamplingManager_t *sample);
+static uint32_t turnRequestId;
 static void WaitForStart(bool button_start_requested);
 
 void Operate_Init(void)
@@ -38,7 +40,7 @@ void Operate_Init(void)
     manualCommand = (WIFI_ManualCommand_t){0};
     buttonFeedbackSeen = false;
     Controller_Init();
-    (void)Camera_setDefaultTurn(DEFAULT_TURN_DEG);
+    (void)CameraService_RequestDefaultTurn(DEFAULT_TURN_DEG);
 }
 
 RobotState_t Operate_GetState(void)
@@ -51,6 +53,10 @@ RobotState_t Operate_GetState(void)
 
 void Operate_SetState(RobotState_t newState)
 {
+    if (newState != ROBOT_RUNNING && turnRequestId != 0) {
+        CameraService_CancelNextTurn(turnRequestId);
+        turnRequestId = 0;
+    }
     const int64_t now_us = esp_timer_get_time();
     taskENTER_CRITICAL(&robotStateMux);
     if (robotState != newState) {
@@ -73,6 +79,10 @@ RoutePhase_t Operate_GetRoutePhase(void)
 
 static void SetRoutePhase(RoutePhase_t phase)
 {
+    if (turnRequestId != 0) {
+        CameraService_CancelNextTurn(turnRequestId);
+        turnRequestId = 0;
+    }
     const int64_t now_us = esp_timer_get_time();
     taskENTER_CRITICAL(&robotStateMux);
     routePhase = phase;
@@ -123,10 +133,12 @@ static void StartRunning(void)
 // A missing/invalid vector cannot confirm that an intersection has been passed.
 static bool IntersectionCleared(const LineObservation_t *line)
 {
-    if (!line->frame_valid || !line->vector_valid || line->intersection_count != 0U) {
+    if (!line->frame_valid || !line->vector_valid || !line->intersections_valid ||
+        line->intersections_present) {
         intersectionClearFrames = 0U;
         return false;
     }
+    if (!line->intersections_new) return false;
     if (intersectionClearFrames < INTERSECTION_CLEAR_FRAMES) {
         intersectionClearFrames++;
     }
@@ -135,11 +147,13 @@ static bool IntersectionCleared(const LineObservation_t *line)
 
 static bool TurnIntersectionCleared(const LineObservation_t *line)
 {
-    if (!line->frame_valid || !line->vector_valid || line->intersection_count != 0U) {
+    if (!line->frame_valid || !line->vector_valid || !line->intersections_valid ||
+        line->intersections_present) {
         turnClearStartUs = -1;
         return false;
     }
-    const int64_t now_us = esp_timer_get_time();
+    if (!line->intersections_new) return false;
+    const int64_t now_us = line->intersection_observed_time_us;
     if (turnClearStartUs < 0) {
         turnClearStartUs = now_us;
     }
@@ -173,12 +187,12 @@ static void RunAutonomous(const SamplingManager_t *sample)
     const LineObservation_t *line = &sample->line;
     const RoutePhase_t phase = Operate_GetRoutePhase();
     const int64_t elapsed_us = esp_timer_get_time() - phaseStartUs;
-    const float stop_y_mm = TRACKING_POINT_Y_MM - OFFSET_STOP;
+    const float stop_y_mm = TRACKING_POINT_Y_MM + OFFSET_STOP;
 
     // Evaluate only the phase active at entry; one frame cannot skip phases.
     switch (phase) {
         case ROUTE_TO_LOAD:
-            if (line->frame_valid) {
+            if (line->intersections_valid && line->intersections_new) {
                 for (uint8_t i = 0; i < line->intersection_count; i++) {
                     if (line->intersections[i].y_mm <= stop_y_mm) {
                         SetPayloadMassKg(0.0f);
@@ -189,18 +203,25 @@ static void RunAutonomous(const SamplingManager_t *sample)
             }
             break;
         case ROUTE_LEAVING_LOAD:
-            if (IntersectionCleared(line)) {
-                // Arm the measured turn only after the LOAD junction is cleared.
-                const esp_err_t err = Camera_setNextTurn(selectedTurnDeg);
-                if (err != ESP_OK) {
+            if (turnRequestId != 0) {
+                const esp_err_t result = CameraService_GetNextTurnResult(turnRequestId);
+                if (result == ESP_OK) {
+                    SetRoutePhase(ROUTE_TO_TURN);
+                } else if (result != ESP_ERR_NOT_FINISHED) {
                     StopInState(ROBOT_ERROR);
                     return;
                 }
-                SetRoutePhase(ROUTE_TO_TURN);
+            } else if (IntersectionCleared(line)) {
+                // Enqueue once. The mission advances only after the camera ACK.
+                if (CameraService_RequestNextTurn(selectedTurnDeg, &turnRequestId) != ESP_OK) {
+                    StopInState(ROBOT_ERROR);
+                    return;
+                }
             }
             break;
         case ROUTE_TO_TURN:
-            if (line->frame_valid && line->intersection_count > 0U) {
+            if (line->intersections_valid && line->intersections_new &&
+                line->intersections_present) {
                 SetRoutePhase(ROUTE_TURNING);
             }
             break;
@@ -210,7 +231,7 @@ static void RunAutonomous(const SamplingManager_t *sample)
             }
             break;
         case ROUTE_TO_DEST:
-            if (line->frame_valid && line->vector_valid && line->vector.y1_mm < stop_y_mm) {
+            if (line->frame_new && line->vector_valid && line->vector.y1_mm < stop_y_mm) {
                 StopInState(ROBOT_DONE);
                 return;
             }
@@ -232,9 +253,13 @@ static void RunAutonomous(const SamplingManager_t *sample)
 
 void Operate_Run(void)
 {
+    float k2, k3;
+    if (WIFI_TakeControllerGains(&k2, &k3)) {
+        (void)Controller_SetGains(k2, k3);
+    }
     bool lamp_on;
     if (WIFI_TakeLampCommand(&lamp_on)) {
-        (void)Camera_SetLamp(lamp_on);
+        (void)CameraService_RequestLamp(lamp_on);
     }
     SamplingManager_t sample;
     Sampling_getSample(&sample);

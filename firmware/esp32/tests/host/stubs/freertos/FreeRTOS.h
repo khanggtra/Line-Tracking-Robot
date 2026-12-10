@@ -8,6 +8,7 @@ typedef unsigned int UBaseType_t;
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 #define pdPASS 1
+#define configTICK_RATE_HZ 1000
 
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0

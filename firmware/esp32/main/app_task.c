@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 
 #include "scheduler.h"
+#include "camera_service.h"
 #include "telemetry.h"
 #include "wifi_interface.h"
 
@@ -40,7 +41,13 @@ esp_err_t app_task_init(void)
         return err;
     }
 #endif
+    CameraService_Init();
     Scheduler_Init();
+
+    err = CameraService_Start();
+    if (err != ESP_OK) {
+        return err;
+    }
 
     err = Scheduler_Start();
     if (err != ESP_OK)

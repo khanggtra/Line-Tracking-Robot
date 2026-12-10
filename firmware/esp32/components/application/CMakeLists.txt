@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "scheduler/scheduler.c"
+        "camera_service/camera_service.c"
         "line_tracking/line_tracking.c"
         "sampling_manager/sampling_manager.c"
         "telemetry/telemetry.c"
@@ -11,6 +12,7 @@ idf_component_register(
     INCLUDE_DIRS
         "."
         "scheduler"
+        "camera_service"
         "line_tracking"
         "sampling_manager"
         "telemetry"

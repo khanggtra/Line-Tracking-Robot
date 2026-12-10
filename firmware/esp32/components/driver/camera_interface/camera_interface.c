@@ -14,8 +14,7 @@
 //Config
 
 #define CAMERA_MAX_PAYLOAD_SIZE       255U
-#define CAMERA_UART_TIMEOUT_MS        10U
-#define CAMERA_BUSY_RETRY_DELAY_MS    10U
+#define CAMERA_UART_TIMEOUT_MS        30U
 #define CAMERA_BOOT_TIMEOUT_MS        5000U
 #define CAMERA_BOOT_RETRY_DELAY_MS    50U
 
@@ -55,14 +54,12 @@ typedef struct {
     uint8_t payload[CAMERA_MAX_PAYLOAD_SIZE];
 } CameraPacket_t; //packet from Pixy2
 
-static CamFeature_t camera_features;
 static bool camera_uart_ready;
 static int8_t camera_lamp_state = -1;
 //Send request message via UART
 static esp_err_t sendRequest(uint8_t request_type, uint8_t features);
 static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
                                  CamFeature_t *output, int64_t deadline_us);
-static esp_err_t updateFeatures(bool track_intersections);
 //Re-read the message frome ring buffer until get enough data (length)
 static esp_err_t readExactUntil(uint8_t *buffer, size_t length, int64_t deadline_us);
 //Get packet from UART message
@@ -79,22 +76,22 @@ static esp_err_t parseIntersectionSection(const uint8_t *data, size_t length, Ca
 
 static esp_err_t parseFeatures(const uint8_t *payload, size_t payload_length, CamFeature_t *output);
 
-void Camera_Init(void){
+esp_err_t Camera_Init(void){
     camera_uart_ready = false;
     camera_lamp_state = -1;
-    memset(&camera_features, 0, sizeof(camera_features));
     esp_err_t err = UART_Init();
     if (err != ESP_OK) {
-        return;
+        return err;
     }
     err = waitForCameraReady();
     if (err != ESP_OK) {
-        return;
+        return err;
     }
 
     camera_uart_ready = true;
 
     (void)Camera_SetLamp(LAMP_STATE);
+    return ESP_OK;
 }
 
 esp_err_t Camera_SetLamp(bool on)
@@ -191,15 +188,10 @@ static esp_err_t waitForCameraReady(void)
     return ESP_ERR_TIMEOUT;
 }
 
-esp_err_t Camera_getMainFeatures(void){
-    return updateFeatures(false);
-}
-
-esp_err_t Camera_getMainFeaturesWithIntersections(void){
-    return updateFeatures(true);
-}
-
-static esp_err_t updateFeatures(bool track_intersections){
+esp_err_t Camera_ReadMainFeatures(CamFeature_t *output){
+    if (output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!camera_uart_ready) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -215,69 +207,45 @@ static esp_err_t updateFeatures(bool track_intersections){
         return result;
     }
 
-    if (track_intersections) {
-        // Main features report each intersection only once. All features
-        // refresh visibility without replacing the primary tracking vector.
-        CamFeature_t visible_features = {0};
-        result = requestFeatures(PIXY_GET_ALL_FEATURES, PIXY_FEATURE_INTERSECTION,
-                                 &visible_features, deadline_us);
-        if (result != ESP_OK) {
-            return result;
-        }
-
-        new_features.numIntersections = visible_features.numIntersections;
-        memcpy(new_features.intersections, visible_features.intersections,
-               sizeof(new_features.intersections));
-    }
-
-    // Both requests share one deadline; publish only a complete, valid sample.
-    camera_features = new_features;
+    *output = new_features;
     return ESP_OK;
+}
+
+esp_err_t Camera_ReadIntersections(CamFeature_t *output){
+    if (output == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!camera_uart_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    CamFeature_t next = {0};
+    esp_err_t result = requestFeatures(PIXY_GET_ALL_FEATURES,
+        PIXY_FEATURE_INTERSECTION, &next,
+        esp_timer_get_time() + (int64_t)CAMERA_UART_TIMEOUT_MS * 1000LL);
+    if (result == ESP_OK) {
+        *output = next;
+    }
+    return result;
 }
 
 static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
                                  CamFeature_t *output, int64_t deadline_us){
     CameraPacket_t packet;
-    esp_err_t result;
 
-    while (1) {
-        if (esp_timer_get_time() >= deadline_us) {
-            return ESP_ERR_TIMEOUT;
-        }
+    if (esp_timer_get_time() >= deadline_us) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t result = sendRequest(request_type, features);
+    if (result != ESP_OK) return result;
+    const int64_t remaining_us = deadline_us - esp_timer_get_time();
+    if (remaining_us <= 0) return ESP_ERR_TIMEOUT;
+    result = readPacket(&packet, (uint32_t)((remaining_us + 999) / 1000));
+    if (result != ESP_OK) return result;
 
-        result = sendRequest(request_type, features);
-        if (result != ESP_OK) {
-            return result;
-        }
-        //Calcute time remain until deadline
-        int64_t remaining_us = deadline_us - esp_timer_get_time();
-        if (remaining_us <= 0) {
-            return ESP_ERR_TIMEOUT;
-        }
-
-        result = readPacket( //Wait and read the message from Pixy2 and translate it to packet
-            &packet,
-            (uint32_t)((remaining_us + 999) / 1000)
-        );
-
-        if (result != ESP_OK) {
-            return result;
-        }
-
-        if ((packet.type == PIXY_TYPE_ERROR_RESPONSE) &&
-            (packet.length == 1U) &&
-            ((int8_t)packet.payload[0] == PIXY_RESULT_BUSY)) {
-            if ((deadline_us - esp_timer_get_time()) <=
-                (int64_t)CAMERA_BUSY_RETRY_DELAY_MS * 1000LL) {
-                return ESP_ERR_TIMEOUT;
-            }
-
-            // Wait for a new frame, then resend within the original timeout.
-            vTaskDelay(pdMS_TO_TICKS(CAMERA_BUSY_RETRY_DELAY_MS));
-            continue;
-        }
-
-        break;
+    if ((packet.type == PIXY_TYPE_ERROR_RESPONSE) &&
+        (packet.length == 1U) &&
+        ((int8_t)packet.payload[0] == PIXY_RESULT_BUSY)) {
+        return ESP_ERR_NOT_FINISHED;
     }
 
     if (packet.type != PIXY_TYPE_LINE_RESPONSE) {
@@ -289,14 +257,6 @@ static esp_err_t requestFeatures(uint8_t request_type, uint8_t features,
         packet.length,
         output
     );
-}
-
-void Camera_getFeatures(CamFeature_t *output){
-    if (output == NULL) {
-        return;
-    }
-
-    *output = camera_features;
 }
 
 esp_err_t Camera_setDefaultTurn(int16_t angle)

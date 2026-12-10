@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <ctype.h>
+#include <float.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -38,6 +39,9 @@ static bool reset_requested = false;
 static bool manual_command_pending = false;
 static bool lamp_command_pending;
 static bool lamp_command_on;
+static bool gains_pending;
+static float pending_k2;
+static float pending_k3;
 static WIFI_ManualCommand_t manual_command = {0};
 static bool client_connected = false;
 
@@ -176,6 +180,20 @@ static void tcp_process_command(const char *command)
         lamp_command_pending = true;
         portEXIT_CRITICAL(&tcp_mux);
     }
+    else if (strcmp(command_name, "TUNE") == 0)
+    {
+        double k2, k3;
+        if (!tcp_get_json_number(command, "k2", &k2) ||
+            !tcp_get_json_number(command, "k3", &k3) ||
+            k2 < 0.0 || k3 < 0.0 || k2 > FLT_MAX || k3 > FLT_MAX) {
+            return;
+        }
+        portENTER_CRITICAL(&tcp_mux);
+        pending_k2 = (float)k2;
+        pending_k3 = (float)k3;
+        gains_pending = true;
+        portEXIT_CRITICAL(&tcp_mux);
+    }
     else if (strcmp(command_name, "MANUAL") == 0)
     {
         double velocity;
@@ -258,6 +276,7 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         "\"wsensor_adc\":%d,"
         "\"camera_lamp_on\":%d,"
         "\"line_error_mm\":%.3f,"
+        "\"controller_k2\":%.9g,\"controller_k3\":%.9g,"
         "\"line_detected\":%s,"
         "\"line_vector\":{\"valid\":%s,\"units\":\"mm\","
         "\"x0\":%.3f,\"y0\":%.3f,\"x1\":%.3f,\"y1\":%.3f,\"index\":%u},"
@@ -269,6 +288,8 @@ static esp_err_t tcp_send_telemetry(int client_socket)
         (int)data.wsensor_adc,
         (int)data.camera_lamp_on,
         (double)data.line_error_mm,
+        (double)data.controller_k2,
+        (double)data.controller_k3,
         data.line_detected ? "true" : "false",
         data.line_vector.valid ? "true" : "false",
         (double)data.line_vector.x0,
@@ -550,6 +571,20 @@ bool WIFI_TCP_TakeLampCommand(bool *on)
     {
         *on = lamp_command_on;
         lamp_command_pending = false;
+    }
+    portEXIT_CRITICAL(&tcp_mux);
+    return pending;
+}
+
+bool WIFI_TCP_TakeControllerGains(float *k2, float *k3)
+{
+    if (k2 == NULL || k3 == NULL) return false;
+    portENTER_CRITICAL(&tcp_mux);
+    const bool pending = gains_pending;
+    if (pending) {
+        *k2 = pending_k2;
+        *k3 = pending_k3;
+        gains_pending = false;
     }
     portEXIT_CRITICAL(&tcp_mux);
     return pending;

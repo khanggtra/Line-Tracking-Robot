@@ -11,6 +11,7 @@
 
 #define CAMERA_FEATURE_VECTOR       0x01
 #define CAMERA_FEATURE_INTERSECTION 0x02
+#define CAMERA_VECTOR_FLAG_INTERSECTION_PRESENT 0x04
 
 #define LAMP_STATE false
 
@@ -50,15 +51,14 @@ typedef struct{
 }CamFeature_t;
 
 
-void Camera_Init(void);
-// White illumination LEDs; call from the same task that reads camera features.
+// UART operations below belong exclusively to the camera service task.
+esp_err_t Camera_Init(void);
 esp_err_t Camera_SetLamp(bool on);
 // Last acknowledged state: -1 unknown, 0 off, 1 on. Read on the camera task.
 int8_t Camera_GetLampState(void);
-esp_err_t Camera_getMainFeatures(void); //Request and received features from Pixy2 
-// Keep the primary tracking vector and refresh visible intersections with getAllFeatures.
-esp_err_t Camera_getMainFeaturesWithIntersections(void);
-void Camera_getFeatures(CamFeature_t *output); //Get feature
+// ESP_ERR_NOT_FINISHED means Pixy2 has no new frame; output is unchanged.
+esp_err_t Camera_ReadMainFeatures(CamFeature_t *output);
+esp_err_t Camera_ReadIntersections(CamFeature_t *output);
 // Default intersection turn in degrees (-180..180): 0 straight, +90 left, -90 right.
 esp_err_t Camera_setDefaultTurn(int16_t angle);
 esp_err_t Camera_setNextTurn(int16_t angle); //Set the next turn to track when enter a intersection 

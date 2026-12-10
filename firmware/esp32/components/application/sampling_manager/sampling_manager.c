@@ -1,6 +1,5 @@
 #include "sampling_manager.h"
 #include "wsensor.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
 #include <stddef.h>
@@ -19,9 +18,9 @@ void Sampling_updateSample(bool track_intersections)
     SamplingManager_t next = {0};
     Line_Update(track_intersections);
     Line_GetObservation(&next.line);
-    next.camera_sample_time_us = esp_timer_get_time();
+    next.camera_sample_time_us = next.line.vector_time_us;
     Slave_getFeedback(&next.feedback);
-    next.camera_lamp_on = Camera_GetLampState();
+    next.camera_lamp_on = next.line.camera_lamp_on;
 
     uint16_t adc_raw;
     next.wsensor_adc = WS_GetADC(&adc_raw) == ESP_OK ? (int32_t)adc_raw : -1;

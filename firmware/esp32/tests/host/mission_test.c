@@ -11,6 +11,8 @@
 #include "velocity_ramp.h"
 #include "output.h"
 #include "slaveunit_interface.h"
+#include "camera_service.h"
+#include "line_tracking_config.h"
 #include "wsensor.h"
 
 #define CHECK(condition) do { if (!(condition)) { \
@@ -38,23 +40,41 @@ static bool connected;
 static FeedbackData_t feedback;
 static CommandData_t command;
 static WIFI_Telemetry_t telemetry;
+static CameraServiceSnapshot_t camera_snapshot;
+static uint32_t turn_request_id;
+static bool freeze_camera;
+static bool gains_pending;
+static float pending_k2, pending_k3;
 
 int64_t esp_timer_get_time(void) { return now_us; }
-void Camera_Init(void) { lamp_state = 0; }
-esp_err_t Camera_SetLamp(bool on) {
+esp_err_t CameraService_RequestLamp(bool on) {
     lamp_calls++;
     lamp_state = lamp_result == ESP_OK ? (int8_t)on : -1;
     return lamp_result;
 }
-int8_t Camera_GetLampState(void) { return lamp_state; }
-esp_err_t Camera_getMainFeatures(void) { return camera_result; }
-esp_err_t Camera_getMainFeaturesWithIntersections(void) { return camera_result; }
-void Camera_getFeatures(CamFeature_t *output) { *output = camera_frame; }
-esp_err_t Camera_setDefaultTurn(int16_t angle) { (void)angle; return ESP_OK; }
-esp_err_t Camera_setNextTurn(int16_t angle) {
+void CameraService_GetSnapshot(CameraServiceSnapshot_t *out) { *out = camera_snapshot; }
+void CameraService_SetIntersectionTracking(bool enabled) { (void)enabled; }
+esp_err_t CameraService_RequestDefaultTurn(int16_t angle) { (void)angle; return ESP_OK; }
+esp_err_t CameraService_RequestNextTurn(int16_t angle, uint32_t *id) {
     next_turn = angle;
     turn_calls++;
-    return turn_result;
+    *id = ++turn_request_id;
+    return ESP_OK;
+}
+esp_err_t CameraService_GetNextTurnResult(uint32_t id) { (void)id; return turn_result; }
+void CameraService_CancelNextTurn(uint32_t id) { (void)id; }
+
+static void Capture(void)
+{
+    camera_snapshot.lamp_state = lamp_state;
+    camera_snapshot.frame_status = camera_result;
+    if (camera_result != ESP_OK || freeze_camera) return;
+    camera_snapshot.main_features = camera_frame;
+    camera_snapshot.frame_time_us = now_us;
+    camera_snapshot.frame_sequence++;
+    camera_snapshot.intersection_features = camera_frame;
+    camera_snapshot.intersection_time_us = now_us;
+    camera_snapshot.intersection_sequence++;
 }
 esp_err_t Slave_Init(void) { return ESP_OK; }
 void Slave_getFeedback(FeedbackData_t *output) { *output = feedback; }
@@ -82,6 +102,12 @@ bool WIFI_GetManualCommand(WIFI_ManualCommand_t *output) {
     return true;
 }
 bool WIFI_IsClientConnected(void) { return connected; }
+bool WIFI_TakeControllerGains(float *k2, float *k3) {
+    if (!gains_pending) return false;
+    gains_pending = false;
+    *k2 = pending_k2; *k3 = pending_k3;
+    return true;
+}
 bool WIFI_TakeLampCommand(bool *on) {
     if (!lamp_requested) return false;
     *on = lamp_on;
@@ -101,6 +127,7 @@ static void Frame(int intersection_y, bool has_vector, uint8_t p1_y)
         .m_x0 = 39, .m_y0 = 50, .m_x1 = 39, .m_y1 = p1_y, .m_index = 7
     };
     if (intersection_y >= 0) {
+        camera_frame.vectors[0].m_flags = CAMERA_VECTOR_FLAG_INTERSECTION_PRESENT;
         camera_frame.numIntersections = 1;
         camera_frame.intersections[0] = (Intersection_t){
             .m_x = 39, .m_y = (uint8_t)intersection_y, .m_n = 3
@@ -113,6 +140,10 @@ static void Initialize(void)
     now_us = 1000000;
     adc_raw = 0;
     camera_result = ESP_OK;
+    camera_snapshot = (CameraServiceSnapshot_t){0};
+    lamp_state = 0;
+    freeze_camera = false;
+    gains_pending = false;
     turn_result = ESP_OK;
     lamp_result = ESP_OK;
     lamp_requested = false;
@@ -132,6 +163,7 @@ static void Initialize(void)
 static void CycleAt(int64_t time_us)
 {
     now_us = time_us;
+    Capture();
     Sampling_updateSample(Operate_GetRoutePhase() != ROUTE_TO_DEST);
     Operate_Run();
     Output_runOutput();
@@ -183,6 +215,7 @@ static void ReachTurning(int32_t adc)
     CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
     Frame(-1, true, 31);
     Ticks(INTERSECTION_CLEAR_FRAMES);
+    Tick(); // The queued turn's ACK is observed on a later control cycle.
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
     CHECK(turn_calls == 1);
     Ticks(5);
@@ -243,8 +276,8 @@ static void TestLoadSpeedAndArrival(void)
     Tick();
     const int64_t start = now_us;
     CycleAt(start + 200000);
-    Velocity(0.25f);
-    CycleAt(start + 1000000);
+    Velocity(VELOCITY_RAMP_ACCELERATION_MPS2 * 0.2f);
+    CycleAt(start + 1500000);
     Velocity(VELOCITY_DEFAULT);
     start_requested = true;
     Tick();
@@ -254,7 +287,7 @@ static void TestLoadSpeedAndArrival(void)
     CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US);
     Velocity(VELOCITY_DEFAULT);
     CycleAt(start + LOAD_DEFAULT_SPEED_TIME_US + 200000);
-    Velocity(0.75f);
+    Velocity(fmaxf(VELOCITY_LOW, VELOCITY_DEFAULT - VELOCITY_RAMP_DECELERATION_MPS2 * 0.2f));
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
     Frame(32, false, 31);
     Tick();
@@ -310,6 +343,7 @@ static void TestIntersectionClearance(void)
     Ticks(INTERSECTION_CLEAR_FRAMES - 1);
     CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
     Tick();
+    Tick(); // Wait for the turn ACK.
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
     Frame(10, true, 0);
     Tick();
@@ -358,6 +392,8 @@ static void TestTurnTimerRestart(void)
 
     camera_result = ESP_FAIL;
     Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    Ticks((unsigned int)(LINE_SAMPLE_MAX_AGE_US / 20000));
     Stopped(ROBOT_ERROR);
     camera_result = ESP_OK;
     start_requested = true;
@@ -386,8 +422,8 @@ static void TestDestinationSpeedAndStop(void)
     CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US);
     Velocity(VELOCITY_DEFAULT);
     CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US + 200000);
-    Velocity(0.75f);
-    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US + 480000);
+    Velocity(fmaxf(VELOCITY_LOW, VELOCITY_DEFAULT - VELOCITY_RAMP_DECELERATION_MPS2 * 0.2f));
+    CycleAt(entered + DEST_AFTER_LOAD_SPEED_TIME_US + DEST_DEFAULT_SPEED_TIME_US + 1000000);
     Velocity(VELOCITY_LOW);
     Frame(-1, true, 30);
     Tick();
@@ -418,12 +454,15 @@ static void TestErrorsAndTelemetry(void)
     turn_result = ESP_FAIL;
     Frame(-1, true, 0);
     Ticks(INTERSECTION_CLEAR_FRAMES);
+    Tick(); // Observe failed ACK rather than treating enqueue as transmission.
     Stopped(ROBOT_ERROR);
     CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
     ReachDestination();
     camera_result = ESP_FAIL;
     Frame(-1, true, 31);
     Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    Ticks((unsigned int)(LINE_SAMPLE_MAX_AGE_US / 20000));
     Stopped(ROBOT_ERROR);
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_DEST);
     Initialize();
@@ -449,6 +488,7 @@ static void TestSnapshotTelemetry(void)
         .Fb_button_pressed = 1
     };
     adc_raw = 2000;
+    Capture();
     Sampling_updateSample(true);
 
     // Live feedback changes must not mix with an already published sample.
@@ -463,6 +503,7 @@ static void TestSnapshotTelemetry(void)
     CHECK(!telemetry.line_detected && !telemetry.line_vector.valid);
 
     adc_raw = -1;
+    Capture();
     Sampling_updateSample(false);
     CHECK(Telemetry_Update() == ESP_OK);
     CHECK(telemetry.motor_speed_rpm == -600 && telemetry.displacement_mm == 1234);
@@ -491,11 +532,11 @@ static void TestLampControl(void)
     Tick();
     const int64_t start = now_us;
     CycleAt(start + 200000);
-    Velocity(0.25f);
+    Velocity(VELOCITY_RAMP_ACCELERATION_MPS2 * 0.2f);
     lamp_on = false;
     lamp_requested = true;
     CycleAt(start + 400000);
-    Velocity(0.5f);
+    Velocity(VELOCITY_RAMP_ACCELERATION_MPS2 * 0.4f);
     CHECK(Operate_GetState() == ROBOT_RUNNING && lamp_state == 0);
     CHECK(Operate_GetRoutePhase() == ROUTE_TO_LOAD);
     Tick();
@@ -510,6 +551,74 @@ static void TestLampControl(void)
     puts("PASS: lamp toggles once, reports acknowledged state and preserves mission/ramp on errors");
 }
 
+static void TestCachedFramesAndTurnAck(void)
+{
+    ReachLoad();
+    ConfirmLoad(2000);
+    Frame(-1, true, 0);
+    Tick();
+    freeze_camera = true;
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    CHECK(Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD && turn_calls == 0);
+    freeze_camera = false;
+    // An intersection presence flag with no fresh coordinates is not clear.
+    camera_frame.vectors[0].m_flags = CAMERA_VECTOR_FLAG_INTERSECTION_PRESENT;
+    Tick();
+    Frame(-1, true, 0);
+    turn_result = ESP_ERR_NOT_FINISHED;
+    Ticks(INTERSECTION_CLEAR_FRAMES);
+    CHECK(turn_calls == 1 && Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    Ticks(3);
+    CHECK(turn_calls == 1 && Operate_GetRoutePhase() == ROUTE_LEAVING_LOAD);
+    turn_result = ESP_OK;
+    Tick();
+    CHECK(Operate_GetRoutePhase() == ROUTE_TO_TURN);
+    camera_result = ESP_ERR_NOT_FINISHED;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    camera_result = ESP_OK;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    puts("PASS: cached frames cannot clear a junction; BUSY is tolerated and turn phase waits for ACK");
+}
+
+static void TestControllerTuning(void)
+{
+    Initialize();
+    gains_pending = true; pending_k2 = 85.5f; pending_k3 = 0.35f;
+    Tick();
+    Stopped(ROBOT_IDLE);
+    ControllerGains_t gains = Controller_GetGains();
+    CHECK(gains.k2 == pending_k2 && gains.k3 == pending_k3 && !gains_pending);
+    CHECK(Telemetry_Update() == ESP_OK);
+    CHECK(telemetry.controller_k2 == gains.k2 && telemetry.controller_k3 == gains.k3);
+    reset_requested = true;
+    Tick();
+    gains = Controller_GetGains();
+    CHECK(gains.k2 == 85.5f && gains.k3 == 0.35f);
+    start_requested = true;
+    Tick();
+    Ticks(5);
+    const float before = VelocityRamp_GetVelocity();
+    gains_pending = true; pending_k2 = 35; pending_k3 = 0.8f;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_RUNNING);
+    CHECK(VelocityRamp_GetVelocity() > before);
+    gains = Controller_GetGains();
+    CHECK(gains.k2 == 35 && gains.k3 == 0.8f);
+    manual_requested = true;
+    gains_pending = true; pending_k2 = 0; pending_k3 = 1;
+    Tick();
+    CHECK(Operate_GetState() == ROBOT_MANUAL);
+    gains = Controller_GetGains();
+    CHECK(gains.k2 == 0 && gains.k3 == 1);
+    Initialize();
+    gains = Controller_GetGains();
+    CHECK(gains.k2 == CONTROLLER_DEFAULT_K2 && gains.k3 == CONTROLLER_DEFAULT_K3);
+    puts("PASS: TUNE applies during idle/auto/manual, reports active gains and survives mission RESET without restarting ramp");
+}
+
 int main(void)
 {
     TestInactiveModes();
@@ -521,6 +630,8 @@ int main(void)
     TestErrorsAndTelemetry();
     TestSnapshotTelemetry();
     TestLampControl();
+    TestCachedFramesAndTurnAck();
+    TestControllerTuning();
     puts("All mission integration tests passed.");
     return 0;
 }

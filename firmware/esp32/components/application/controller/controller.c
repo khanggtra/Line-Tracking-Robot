@@ -1,14 +1,17 @@
 #include "controller.h"
 #include "robot_model.h"
 #include "velocity_ramp.h"
+#include "freertos/FreeRTOS.h"
 
 #include <math.h>
 
 static Control_t control_signal;
 
 // Gains use lateral error in meters and heading error in radians.
-#define LYAPUNOV_CONTROLLER_K2 150.0f
-#define LYAPUNOV_CONTROLLER_K3 0.2f
+static ControllerGains_t controller_gains = {
+    .k2 = CONTROLLER_DEFAULT_K2, .k3 = CONTROLLER_DEFAULT_K3
+};
+static portMUX_TYPE gains_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static const float desired_omega_radps = 0.0f;
 
@@ -20,7 +23,25 @@ static const float desired_omega_radps = 0.0f;
 #define SERVO_ANGLE_LIMIT_DEG 40.0f
 
 void Controller_Init(void){
+    (void)Controller_SetGains(CONTROLLER_DEFAULT_K2, CONTROLLER_DEFAULT_K3);
     Controller_Reset();
+}
+
+bool Controller_SetGains(float k2, float k3)
+{
+    if (!isfinite(k2) || !isfinite(k3) || k2 < 0.0f || k3 < 0.0f) return false;
+    portENTER_CRITICAL(&gains_mux);
+    controller_gains = (ControllerGains_t){.k2 = k2, .k3 = k3};
+    portEXIT_CRITICAL(&gains_mux);
+    return true;
+}
+
+ControllerGains_t Controller_GetGains(void)
+{
+    portENTER_CRITICAL(&gains_mux);
+    const ControllerGains_t gains = controller_gains;
+    portEXIT_CRITICAL(&gains_mux);
+    return gains;
 }
 static float omg2deg(float velocity_mmps, float omega);
 
@@ -30,12 +51,13 @@ Control_t Controller_update(float lateral_error_mm, float heading_error_rad){
         return control_signal;
     }
     const float desired_velocity_mps = VelocityRamp_GetVelocity();
+    const ControllerGains_t gains = Controller_GetGains();
     // Sampling publishes lateral error in mm; the controller uses SI units.
     const float lateral_error_m = lateral_error_mm / 1000.0f;
     float v_c_mps = desired_velocity_mps * cosf(heading_error_rad);
     float omega_c = desired_omega_radps
-                  + LYAPUNOV_CONTROLLER_K2 * desired_velocity_mps * lateral_error_m
-                  + LYAPUNOV_CONTROLLER_K3 * sinf(heading_error_rad);
+                  + gains.k2 * desired_velocity_mps * lateral_error_m
+                  + gains.k3 * sinf(heading_error_rad);
     float motor_rpm = Robot_MpsToMotorRpm(v_c_mps);
 
     // The unsigned speed reference cannot represent reverse motion.
